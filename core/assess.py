@@ -215,6 +215,10 @@ _NUM_PATTERNS = [
     ("time_to_result", re.compile(r"(\d+(?:\.\d+)?)\s*(天|周|个月|月|小时|分钟)\s*(?:内|就|可|能|便|左右)*\s*(?:见效|学会|出单|回本|赚钱|赚到)")),
     ("percentage", re.compile(r"(\d+(?:\.\d+)?)\s*%(?:的)?\s*(?:通过率|有效|成功率|增长|准确率|转正|达成)")),
     ("follower", re.compile(r"(\d+(?:\.\d+)?)\s*(万|千|w)?\s*(粉丝|关注|播放|阅读)")),
+    # 扩展：覆盖通用量化词，不再只认 4 类暴富模板（C 根因）
+    ("probability", re.compile(r"(\d+(?:\.\d+)?)\s*%(?:的)?\s*(?:概率|几率|可能性)")),
+    ("accuracy", re.compile(r"(命中率|准确率|精确度|正确率)\s*[^0-9]{0,6}?(\d+(?:\.\d+)?)\s*%?")),
+    ("cost", re.compile(r"(花费|消耗|花|用|成本|价格|售价)\s*[^0-9]{0,6}?(\d+(?:\.\d+)?)\s*(万|千|w|块|元|块钱|钱|刀|美元|\$|￥)?")),
 ]
 
 # 过度承诺 / 骗局红色信号
@@ -262,8 +266,12 @@ def check_numeric_consistency(text: str) -> NumericCheck:
                 val = m.group(1) + m.group(2)
             elif dim == "percentage":
                 val = m.group(1) + "%"
+            elif dim == "probability":
+                val = m.group(1) + "%"
+            elif dim == "accuracy":
+                val = m.group(2) + "%"
             else:
-                # income / follower：数字 + 可选单位
+                # income / follower / cost：数字 + 可选单位
                 num = m.group(2)
                 unit = m.group(3) or ""
                 val = num + unit

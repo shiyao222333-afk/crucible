@@ -123,7 +123,9 @@ flowchart TD
 | FT3 | 形式线·人设 | `subtitle_lines` + `title` + `clean_text` | `persona{trust_base, perspective, tags}` | LLM 判可信基底/立场/人设标签（讲得亲切≠可信，仅描述） | FT3(#90) |
 | FT4 | 形式线·修辞话术（单一来源） | `subtitle_lines` + `clean_text` | `rhetoric_devices[{type, span_text, ts}]` | 规则兜底绝对化骗局话术/水词/模糊语（中文数字归一）+ LLM 识 22 种说服技巧；`truth_track` 改为 import 消费 | FT4(#90) |
 | FT5 | 形式线·可复制模板 | `title` + `narrative_segments` + `persona` | `reusable_template{title_formula, section_skeleton[{ts, purpose}], persona_tags}` | LLM 抽机器可读骨架（供凝华未来消费；炼真只产数据、不生成视频） | FT5(#90) |
-| FT6 | 形式线·情绪曲线 | `danmaku` | `emotion_proxy{density_timeline, weak_signal}` | 弹幕密度时间轴弱代理（无弹幕标 weak_signal + 空，诚实不冒充真实留存） | FT6(#90) |
+| FT6 | 形式线·评论情感代理 | `comments_top` + `comments_pinned` | `emotion_proxy{distribution, dominant, samples, weak_signal}` | 评论情感词典弱代理（决策②：馏析只爬原始评论，炼真实算；正/负/疑问/中性分布+主导情绪，诚实不冒充真实语义情感） | FT6(#263) |
+| FT7 | 形式线·教程专属维度 | `subtitle_lines` + `title` + `content_type` | `tutorial_affordance{knowledge_scaffold, pitfall_preemption, demo_explain_ratio, applicable}` | 仅教学类(tutorial/tool_review/knowledge)跑：知识脚手架/坑预判/演示:讲解比；复用 content_type 不增殖新轴 | FT7(#270) |
+| 时间内核 | 形式线·节奏×钩子联动 | `pacing.rhythm_turns` + `hook.mid_retention_hook` | 报告交叉卡（节奏拐点时间轴 + 中段钩子联动建议） | 纯函数算节奏拐点(分桶语速突变≥80字/分)；与中段留存钩子做弱联动说明(钩子无精确时间戳，非硬对齐) | #268 |
 | G1 | 形式线·说服包装强度（反向桥） | `rhetoric_devices` + `persona` | `persuasion_polish`(0-1) | 0-1 说服包装强度；≥0.7 透传验真 aggregate → 证据未验证时信任分额外 -15%（真相错觉防御） | G1(#91) |
 | G2 | 形式线·保真自检 | `hook` + `narrative_segments` + `subtitle_lines` | `form_faithfulness{checked, ungrounded[]}` | hook_text 须出现前 10 秒字幕、每段 ts 须是真实字幕时间戳，防 LLM 编结构 | G2(#90) |
 | A5d | 形式线·编排接入 | 各层输出 | `out.form_track` / `out.form_score` / `persuasion_polish`（透传验真） | 验真前插 `_run_form_track`，填 form_track/form_score，persuasion_polish 传给 `_run_truth_track` 实现 G1 | A5d(#92) |

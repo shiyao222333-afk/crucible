@@ -207,10 +207,18 @@ def apply_sop_gate(
         if not items:
             continue
         res = gate_extract(items, subtitle_lines, kind="sop", window_sec=window_sec)
-        out[key] = res["grounded"]
-        if res["n_ungrounded"]:
-            dropped_total += res["n_ungrounded"]
-            for u in res["ungrounded"]:
+        # 仅剔除真正编造(fabricated: 文本不在字幕且时间戳无依据)；
+        # 改写(soft_paraphrase, 时间戳真实)与无依据(no_support)按"降级不误杀"保留，
+        # 否则会把字幕里真实存在、只是被 LLM 归纳改写的步骤误删
+        # （如 02:34-02:53 的点开设置→模型→添加模型→选DeepSeek→输入密钥→切换自定义模型）。
+        fabricated = [u for u in res["ungrounded"] if u["code"] == "fabricated"]
+        kept = list(res["grounded"]) + [
+            u["item"] for u in res["ungrounded"] if u["code"] != "fabricated"
+        ]
+        out[key] = kept
+        if fabricated:
+            dropped_total += len(fabricated)
+            for u in fabricated:
                 reasons.append(f"{key}: {u['code']} — {_str(u['item'].get('text',''))[:40]}")
     out["_gate"] = {
         "checked": (sop_dict.get("_gate", {}) or {}).get("checked", 0)

@@ -67,7 +67,46 @@ def _load():
     except Exception as e:
         logger.warning("Layer2 模型加载失败（权重未下全？）：%s", e)
         _model = False
-    return _model if _model else None
+        return _model if _model else None
+
+
+def nli_entail(premise: str, hypothesis: str) -> Optional[dict]:
+    """单条 (premise, hypothesis) 蕴含判定。供 G2 钩子保真自检等复用，与 verify_claims 同模型同逻辑。
+
+    返回 {label, ent, con, neu}（概率四舍五入 4 位），或 None（模型不可用/推理失败→降级）。
+    label ∈ {supported, contradicted, unverified}，语义与 verify_claims 完全一致：
+      - supported    ：hypothesis 被 premise（字幕）蕴含/支撑
+      - contradicted ：hypothesis 被 premise 反驳
+      - unverified   ：premise 无相关信息（证据不足，保守不臆断）
+    """
+    model = _load()
+    if model is None or not premise or not hypothesis:
+        return None
+    id2label = model.config.id2label
+    labels = [id2label[i] for i in range(len(id2label))]
+    try:
+        ent_i, con_i, neu_i = labels.index("entailment"), labels.index("contradiction"), labels.index("neutral")
+    except ValueError:
+        logger.warning("模型标签非标准 NLI，降级：%s", labels)
+        return None
+    try:
+        inputs = _tokenizer(premise, hypothesis, return_tensors="pt", truncation=True, max_length=512)
+        if torch.cuda.is_available():
+            inputs = {k: v.cuda() for k, v in inputs.items()}
+        with torch.no_grad():
+            logits = model(**inputs).logits
+            probs = F.softmax(logits, dim=-1)[0]
+        p_ent, p_con, p_neu = float(probs[ent_i]), float(probs[con_i]), float(probs[neu_i])
+        if p_con >= p_ent and p_con >= p_neu:
+            label = "contradicted"
+        elif p_ent >= p_neu:
+            label = "supported"
+        else:
+            label = "unverified"
+        return {"label": label, "ent": round(p_ent, 4), "con": round(p_con, 4), "neu": round(p_neu, 4)}
+    except Exception as e:
+        logger.warning("Layer2 单条推理失败，降级：%s", e)
+        return None
 
 
 def verify_claims(claims: list, corpus: list = None, max_claims: int = 40) -> bool:

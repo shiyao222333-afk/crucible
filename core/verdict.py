@@ -41,10 +41,13 @@ def compute_verdict(claims: list, truthfulness, persuasion_polish: float = 0.0) 
         base, status, severity = 3.5, "substantiated", "ok"
 
     # —— 证据强度微调（吸收原 evidence_grade；L1/L4 两级）——
-    if grade == "L4" and status in ("substantiated", "corroborated"):
+    # 单源本地自洽(L4)封顶 substantiated；corroborated 仅限实际外部/多源交叉证实。
+    # 上游已传 corroborated 才保持，本分支不再自动升级——避免单源内容被误标"已证实"
+    # （权威 spec 范例：同型 B站教程单源本地自洽用 substantiated，非 corroborated）。
+    if grade == "L4" and status == "substantiated":
         base = min(5.0, base + 1.0)
-        if base >= 4.5:
-            status = "corroborated"
+    elif grade == "L4" and status == "corroborated":
+        pass  # 外部/多源已证实，保持 corroborated（不虚高加分）
     elif grade == "L1" and status == "substantiated":
         base = max(3.0, base - 0.5)
 

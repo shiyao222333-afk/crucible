@@ -97,6 +97,7 @@ class AlbedoInput:
     comments_top: list = field(default_factory=list)     # [{user, likes, text}]
     ai_conclusion: str = ""                              # # AI 摘要 原文
     play_analysis: dict = field(default_factory=dict)    # 三秒退出率/平均播放时长/完播率等
+    subtitle_source: str = ""                            # 转录来源一级标记: cc/ai/whisper（决策①：只透传一级；Nigredo 写入 transit frontmatter）
 
 
 # ── 质量四维（维度① 真实性 驱动 status）──
@@ -202,10 +203,12 @@ class FormTrack:
     persona: dict = field(default_factory=dict)             # FT3: {trust_base, perspective, tags}
     rhetoric_devices: list = field(default_factory=list)    # FT4: [{type, span_text, ts}]（22种说服技巧+规则兜底）
     reusable_template: dict = field(default_factory=dict)   # FT5: {title_formula, section_skeleton[{ts,purpose}], persona_tags}（机器可读供凝华）
-    emotion_proxy: dict = field(default_factory=dict)       # FT6: 弹幕密度时间轴(弱代理,标weak_signal)
+    emotion_proxy: dict = field(default_factory=dict)       # FT6: 评论情感代理(炼真实算,弱代理,标weak_signal)
     persuasion_polish: float = 0.0     # G1: 说服包装强度 0-1（反向喂验真）
     form_faithfulness: dict = field(default_factory=dict)   # G2: 形式分析保真自检 {checked, ungrounded}
     form_score: float = 0.0            # 表达力评分 0-1（三轴结论卡用）
+    format_signature: dict = field(default_factory=dict)    # 格式签名(分析①)：可比较/可聚类的通用词指纹 {hook_type,segment_count,segment_functions[],rhetoric[],persona_archetype,rhythm_type,transcript_source}
+    tutorial_affordance: dict = field(default_factory=dict) # #270 教程专属维度(仅教学类): 知识脚手架/坑预判/演示比
 
 
 # ── 精炼知识对象（主内部表示）──

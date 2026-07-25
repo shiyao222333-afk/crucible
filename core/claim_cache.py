@@ -62,12 +62,13 @@ def load_claim_cache(video_id: str, verify_sig: str = ""):
             return None
         data.setdefault("form_track", None)
         data.setdefault("content_track", None)
+        data.setdefault("form_sig", "")
         data.setdefault("dropped_audit", [])
         return data
     return None
 
 
-def save_claim_cache(video_id: str, claims: list, form_track=None, content_track=None, verify_sig: str = "", dropped_audit=None) -> bool:
+def save_claim_cache(video_id: str, claims: list, form_track=None, content_track=None, verify_sig: str = "", dropped_audit=None, form_sig: str = "") -> bool:
     """冻结「最终主张集 + 形式线(form_track) + 内容线(content_track) + 验真配置指纹 verify_sig」。
 
     成功 True，失败 False（不阻断主流程）。
@@ -89,6 +90,7 @@ def save_claim_cache(video_id: str, claims: list, form_track=None, content_track
                 "form_track": form_track,
                 "content_track": content_track,
                 "verify_sig": verify_sig,
+                "form_sig": form_sig,
                 "dropped_audit": dropped_audit or [],
             },
             ensure_ascii=False, indent=2,
@@ -117,3 +119,26 @@ def compute_verify_sig() -> str:
         parts.append("jd?")
     parts.append(os.getenv("KB_LLM_MODEL", "default"))
     return hashlib.md5("|".join(parts).encode("utf-8", "ignore")).hexdigest()[:12]
+
+
+def compute_form_sig(inp) -> str:
+    """形式线缓存指纹（v0.4.9 修复 ①②）：仅纳「会影响 form_track 输出的输入特征」。
+
+    同视频字幕文本本身确定性（同一 video_id 必同），不纳入；纳入会随运行变化、且
+    影响 form_track 的部分：
+      - 评论条数（高赞/置顶）→ 影响 emotion_proxy（FT6 评论情感）
+      - 转录来源 subtitle_source → 影响 format_signature.transcript_source
+      - 互动信号 engagement 键 → 影响 format_signature.platform_signals
+    任一变化 → 指纹变 → 旧 form_track 缓存失效重算，避免「缓存旧快照掩盖新评论/来源」。
+    注意：content_track（内容萃取）不依赖上述特征，仍按自身逻辑独立缓存复用。
+    """
+    comments_top = getattr(inp, "comments_top", []) or []
+    comments_pinned = getattr(inp, "comments_pinned", []) or []
+    subtitle_source = str(getattr(inp, "subtitle_source", "") or "")
+    signals = getattr(inp, "signals", {}) or {}
+    engagement = signals.get("engagement") if isinstance(signals, dict) else {}
+    if not isinstance(engagement, dict):
+        engagement = {}
+    eng_keys = tuple(sorted(f"{k}={engagement.get(k)}" for k in engagement)) if engagement else ()
+    raw = f"{len(comments_top)}|{len(comments_pinned)}|{subtitle_source}|{eng_keys}"
+    return hashlib.md5(raw.encode("utf-8", "ignore")).hexdigest()[:12]

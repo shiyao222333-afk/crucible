@@ -51,7 +51,7 @@ from core.content_track import (
 from core.grounding import check_grounding
 from core.truth_track import _run_truth_track
 from core.form_track import _run_form_track
-from core.claim_cache import load_claim_cache  # CE4 缓存：复查复用冻结的 form_track（v0.4.6.1）
+from core.claim_cache import load_claim_cache, compute_form_sig  # CE4 缓存：复查复用冻结的 form_track（v0.4.6.1）；compute_form_sig 防缓存掩盖新信号（v0.4.9 ①②）
 from core.judgment import judge_document  # §6.2 证据链判定（取代 assess 自由 LLM label）
 
 
@@ -193,7 +193,11 @@ def refine(
     # ── 形式线（v0.4.0, Track B）：管"怎么讲的"（钩子/结构/节奏/人设/修辞/模板）──
     # 缓存命中时跳过 _run_form_track，复用冻结的 form_track（含 persuasion_polish），
     # 避免 LLM 形式线方差导致信任分(trust_score)在复查时微抖（v0.4.6.1 修复）。
-    if isinstance(_cache_blob, dict) and _cache_blob.get("form_track") is not None:
+    # v0.4.9 修复 ①②：命中且 form_sig 一致才复用冻结的 form_track；否则（评论/来源/
+    # 互动信号变化）重算，避免「旧快照掩盖新评论/转录来源」导致 FT6 情感空、来源不展示。
+    _cache_form_sig = _cache_blob.get("form_sig") if isinstance(_cache_blob, dict) else None
+    if (isinstance(_cache_blob, dict) and _cache_blob.get("form_track") is not None
+            and _cache_form_sig == compute_form_sig(inp)):
         ft = _cache_blob["form_track"]
     else:
         ft = _run_form_track(

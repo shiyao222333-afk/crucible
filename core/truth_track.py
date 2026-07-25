@@ -28,10 +28,16 @@ from collections import Counter
 from datetime import date
 from typing import Optional
 
+_DIGIT_RE = re.compile(r"\d|零|一|二|两|三|四|五|六|七|八|九|十|百|千|万|亿")
+
+def _has_number(text: str) -> bool:
+    """判断文本是否含阿拉伯或中文数字（用于识别可证伪的量化主张）。"""
+    return bool(_DIGIT_RE.search(text or ""))
+
 from core.llm import call_llm_json
 from core.form_track import apply_rhetoric_rules, _norm_cn  # 修辞规则库单一来源（v0.4.0 迁至形式线）
 from core.salience import build_skeleton                       # CE0 形式信号骨架（确定性）
-from core.claim_cache import load_claim_cache, save_claim_cache, compute_verify_sig  # CE4 主张缓存
+from core.claim_cache import load_claim_cache, save_claim_cache, compute_verify_sig, compute_form_sig  # CE4 主张缓存
 from core.web_verify import web_verify_claims                  # Layer3 联网核查框架
 
 logger = logging.getLogger("albedo.truth_track")
@@ -269,7 +275,7 @@ def extract_claims_self_consistent(
     # 重排 claim_id 连续（c0..c{n-1)）
     for i, o in enumerate(final):
         o["claim_id"] = f"c{i}"
-    # 自洽置信（§5.4 ext_num1）：通过频率门槛/豁免的主张数 ÷ 总候选主张数。
+    # ① 抽取稳定性（仅报告展示，不进契约字段）：通过频率门槛/豁免的主张数 ÷ 总候选主张数。
     # 越高=抽取越稳定自洽；非抽样/空输入由调用方记 1.0。
     total_candidates = len(freq)
     passed = len(seen)
@@ -876,7 +882,7 @@ def _run_truth_track(
     key_sentences = key_sentences or []
     subtitle_lines = subtitle_lines or []
     llm_kwargs = llm_kwargs or {}
-    # 自洽置信（§5.4 ext_num1）：默认 1.0（缓存命中/非抽样路径视为确定性复现）。
+    # ① 抽取稳定性（仅报告展示，不进契约字段）：默认 1.0（缓存命中/非抽样路径视为确定性复现）。
     # 仅 CE1+CE2 自一致性抽主张路径会覆盖为真实频率比值。
     consistency = 1.0
 
@@ -942,11 +948,16 @@ def _run_truth_track(
             non_water = [c for c in claims if not _is_water_claim(c.get("quote", ""))]
             non_checkworthy = [c for c in non_water if not c.get("check_worthy")]
             for c in non_checkworthy:
-                dropped_audit.append({
-                    "quote": c.get("quote", ""), "ts": c.get("ts", ""),
-                    "stage": "AE1_noncheckworthy",
-                    "reason": "非可证伪事实主张（观点/主观感受，验真线跳过）",
-                })
+                # C 根因：带具体数字/量化指标的主张天生可证伪，强制进验真管线，
+                # 不被抽取 LLM 的"主观标签"踢掉（如"命中率99%""写几万字花2.2元"）。
+                if _has_number(str(c.get("quote", ""))):
+                    c["check_worthy"] = True
+                else:
+                    dropped_audit.append({
+                        "quote": c.get("quote", ""), "ts": c.get("ts", ""),
+                        "stage": "AE1_noncheckworthy",
+                        "reason": "非可证伪事实主张（观点/主观感受，验真线跳过）",
+                    })
             filtered = [c for c in non_water if c.get("check_worthy")]
             claims_ae1_dropped = len(non_water) - len(filtered) + len(water)
             claims = filtered
@@ -990,7 +1001,8 @@ def _run_truth_track(
         if cache_enabled and video_id and kept:
             save_claim_cache(video_id, kept, form_track=form_track,
                              content_track=content_track, verify_sig=sig,
-                             dropped_audit=dropped_audit)
+                             dropped_audit=dropped_audit,
+                             form_sig=compute_form_sig(inp))
 
     truth_track = aggregate(kept, ce_dropped + l0_dropped + claims_ae1_dropped,
                              persuasion_polish=persuasion_polish, dropped_audit=dropped_audit)
@@ -1009,7 +1021,7 @@ def _run_truth_track(
             f"无法得出任何验真结论——请检查字幕质量或抽取提示词，勿误读为'无主张可验'。"
         )
     truth_track["funnel"] = funnel
-    # 自洽置信（§5.4 ext_num1）：随 truth_track 传出，供 build_ingestion_frontmatter 落 frontmatter
+    # ① 抽取稳定性（仅报告展示，不进契约字段）：随 truth_track 传出，供报告正文「信任分计算」章节展示
     truth_track["self_consistency"] = consistency
     return {"claims": kept, "truth_track": truth_track,
             "dropped": ce_dropped + l0_dropped + claims_ae1_dropped,

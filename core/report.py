@@ -174,7 +174,7 @@ def _content_score(o: dict) -> float:
 
 # ── 各章节渲染 ──
 def _render_verdict_card(out: dict) -> str:
-    """结论卡：三轴总览（干货度 / 自洽置信 / 表达力）+ 真实性结论 + 证据分级 + 入库状态 + 变现标注。"""
+    """结论卡：三轴总览（干货度 / 判定置信 / 结构表达完整度）+ 真实性结论 + 证据分级 + 入库状态 + 变现标注。"""
     q = out.get("quality") or {}
     t = q.get("truthfulness") or {}
     label = _truth_label_cn(t.get("label"))
@@ -193,7 +193,7 @@ def _render_verdict_card(out: dict) -> str:
 
     trust = out.get("trust_score")
     trust_txt = f"{trust}" if isinstance(trust, (int, float)) and trust else "—"
-    # 三轴（v0.4.0 形式线加入表达力；干货度由内容萃取派生；自洽置信来自验真融合）
+    # 三轴（v0.4.0 形式线加入结构表达完整度；干货度由内容萃取派生；判定置信来自验真融合）
     content_axis = _content_score(out)
     form_axis = out.get("form_score")
     form_txt = f"{form_axis}" if isinstance(form_axis, (int, float)) and form_axis else "—"
@@ -215,18 +215,88 @@ def _render_verdict_card(out: dict) -> str:
     return "\n".join([
         "## 🧾 结论卡",
         "",
-        f"- **真实性结论**：{label_disp}" + (f"（自洽置信 {score_txt}/100）" if score_txt else ""),
+        f"- **真实性结论**：{label_disp}" + (f"（判定置信 {score_txt}/100）" if score_txt else ""),
         f"- **证据分级**：{grade}",
         f"- **深度验真（Layer2）**：{('已启用（L4 mDeBERTa-XNLI 本地字幕核验）' if raw_grade == 'L4' else '未启用（L1，仅不联网快筛——结论为「未验真」默认值，不代表真实或虚假）')}",
         f"- **入库状态**：{status}",
-        # AF2：三轴用统一的 0-1 自洽置信（来自验真融合），不再与 FPF 信任分混用"可信度"标签
-        f"- **三轴总览**：干货度 {content_axis} ｜ 自洽置信 {self_conf:.2f} ｜ 表达力 {form_txt}",
-        # FPF 信任分单独标注，明确"单源未联网深验·仅供参考"，避免与自洽置信打架
+        # AF2：三轴用统一的 0-1 判定置信（来自验真融合），不再与 FPF 信任分混用"可信度"标签
+        f"- **三轴总览**：干货度 {content_axis} ｜ 判定置信 {self_conf:.2f} ｜ 结构表达完整度 {form_txt}",
+        # 信任分单独标注，明确"单源未联网深验·仅供参考"
         f"- **入库信任分（FPF）**：{trust_txt}（单源未联网深验，仅供参考）",
-        f"- **表达力（形式线）**：{form_txt}",
+        f"- **结构表达完整度（形式线）**：{form_txt}（衡量结构完整度：钩子强度+段数+人设清晰度+节奏数据；与「说服包装强度」是两个独立维度——后者衡量修辞/权威包装密度，二者回答不同问题，数值不同属正常）",
         f"- **变现标注**：{mon_txt}",
         "",
     ])
+
+
+def _render_trust_formula(o: dict) -> str:
+    """信任分透明溯源章节：写明 trust_score 真实公式 + 本篇各输入数值。
+
+    设计（用户决策 B）：trust_score 是传给熔知的唯一可靠性字段；
+    ①抽取稳定性 / ②判定置信 / ③内容自洽度 三类置信仅在此展示，不写入字段。
+    """
+    v = o.get("verdict") or {}
+    tt = o.get("truth_track") or {}
+    truth = (o.get("quality") or {}).get("truthfulness") or {}
+    ft = o.get("form_track") or {}
+    claims = o.get("claim_verifications") or []
+
+    # ② 判定置信（judge 融合判定分 ÷ 100）
+    score = truth.get("score")
+    self_conf = (score / 100.0) if isinstance(score, (int, float)) and score else 0.0
+    # ① 抽取稳定性（通过门槛主张数 ÷ 总候选主张数）
+    sc = tt.get("self_consistency")
+    sc_txt = f"{sc:.3f}" if isinstance(sc, (int, float)) else "—"
+    # ③ 内容自洽度（无矛盾=1.0；有矛盾按占比下调）
+    contradictions = tt.get("contradictions") or []
+    n_cx = len(contradictions)
+    n_claims = tt.get("n_claims") or len(claims)
+    content_sc = 1.0 if n_cx <= 0 else round(max(0.0, 1.0 - n_cx / max(1, n_claims)), 3)
+    # 信任分输入
+    label = _truth_label_cn(truth.get("label"))
+    grade = _grade_cn(truth.get("evidence_grade"))
+    n_contra = sum(1 for c in claims if c.get("accuracy") == "contradicted")
+    n_red = sum(1 for c in claims if c.get("red_flags"))
+    polish = ft.get("persuasion_polish")
+    polish_txt = f"{polish:.2f}" if isinstance(polish, (int, float)) else "—"
+    trust = v.get("trust_score")
+
+    lines = [
+        "## 🔢 信任分计算（透明溯源）",
+        "",
+        "> **信任分（trust_score，0-5）是传给知识库（熔知）的唯一可靠性字段。**",
+        "> 下面三类「置信」仅供你阅读参考，**不写入字段**：",
+        "",
+        f"- **① 抽取稳定性**（炼真内部手艺，不传字段）：{sc_txt} ＝ 通过门槛的主张数 ÷ 总候选主张数",
+        f"- **② 判定置信**（验真判断的把握，不传字段）：{self_conf:.2f} ＝ judge 融合判定分 ÷ 100",
+        f"- **③ 内容自洽度**（视频内是否自相矛盾，不传字段）：{content_sc:.2f} ＝ 无矛盾=1.0；{n_cx} 对矛盾按占比下调",
+        "",
+        "### 信任分公式（compute_verdict，§2.6）",
+        "",
+        "```",
+        "基础档（来自真实性判定）：",
+        "  判定=假 或 检出矛盾 → 0.5（rejected）",
+        "  判定=存疑          → 2.5（unverified）",
+        "  判定=真            → 3.5（substantiated）",
+        "证据强度微调：",
+        "  L4 单源本地自洽 且 substantiated → +1.0（封顶 5.0）",
+        "  L1 且 substantiated          → −0.5（地板 3.0）",
+        "话术下压：检出绝对化话术 且 非 rejected → −0.5（地板 0.2）",
+        "G1 反向桥：说服包装≥0.7 且 非已证实 → ×0.85（地板 0.2）",
+        "最终信任分 = 叠加后四舍五入 1 位",
+        "```",
+        "",
+        "### 本篇数值",
+        "",
+        f"- 真实性结论：{label}",
+        f"- 证据分级：{grade}",
+        f"- 检出矛盾对：{n_cx} 对（计入 ③，并触发基础档=0.5）",
+        f"- 检出绝对化话术：{n_red} 条（触发话术下压 −0.5）",
+        f"- 说服包装强度(G1)：{polish_txt}",
+        f"- **最终信任分：{trust} / 5**",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def _render_summary(out: dict) -> str:
@@ -750,9 +820,32 @@ def _render_truth_track(o: dict) -> str:
 # ── 形式线渲染（v0.4.0, Track B）──
 _FORM_WEAK_NOTE = "弱代理信号（非真实留存曲线；受播放量/话题/平台文化影响）"
 
+# 格式签名受控词中文释义（分析①：token 供机器比较，中文供人读）
+_SIG_HOOK_CN = {
+    "question": "提问", "shock": "震惊", "statement": "断言",
+    "personal_story": "个人故事", "contrarian": "反常识",
+    "value_promise": "价值承诺", "curiosity_gap": "好奇缺口", "other": "其他",
+}
+_SIG_ROLE_CN = {
+    "value_promise": "价值铺垫", "demo": "演示实操", "result": "成果展示",
+    "cta": "号召行动", "transition": "转折衔接", "knowledge": "知识讲解",
+    "story": "故事引入", "other": "其他",
+}
+_SIG_PERSONA_CN = {
+    "expert": "专家权威", "practitioner": "实战派", "companion": "陪伴者",
+    "storyteller": "讲故事者", "critic": "吐槽避雷", "reviewer": "客观评测",
+    "unknown": "未知",
+}
+_SIG_RHYTHM_CN = {
+    "fast_dense": "快密", "steady": "平稳", "slow_deliberate": "慢条", "unknown": "未知",
+}
+
 
 def _render_form_track(o: dict) -> str:
-    """🎬 形式分析章节：钩子 / 叙事结构 / 人设 / 修辞话术 / 可复制模板 / 情绪代理 / 说服强度 / 保真自检。
+    """🎬 形式分析章节，三段式重排（#267 报告重排 + 数据底座标注）：
+    - 顶段「可复用产出」：格式签名（可比较指纹）+ 可复制骨架（拿来即用的结构）
+    - 中段「核心提炼结论」：钩子 / 叙事 / 人设 / 修辞 / 教程 / 评论情感 / 说服包装（AI 推断，带 ⚠️ 者缺字幕依据）
+    - 底段「客观测量值」：节奏 / 时间内核拐点 / 保真自检（基于字幕时间戳计算，非 AI 推断）
     所有视频类型都渲染（教程出教学结构、娱乐出故事骨架）。
     """
     ft = o.get("form_track") or {}
@@ -767,6 +860,65 @@ def _render_form_track(o: dict) -> str:
 
     lines = ["## 🎬 形式分析（怎么讲的 · Track B）", ""]
 
+    # ── 顶段：可复用产出（指纹 + 成品骨架），用户可立即拿来用 ──
+    # 格式签名（分析①+②）：可比较/可聚类的通用词指纹，拆「通用形式」+「平台信号」
+    sig = ft.get("format_signature") or {}
+    if sig:
+        lines.append("**📋 格式签名（可比较指纹 · 通用词不写产品名）：**")
+        gf = sig.get("generic_form") or {}
+        if gf:
+            lines.append("**通用形式（跨内容适用，可复用）：**")
+            lines.append(f"- 钩子类型：`{_str(gf.get('hook_type'))}`（{_SIG_HOOK_CN.get(_str(gf.get('hook_type')), '')}）")
+            _hp = _str(gf.get("hook_pattern"))
+            if _hp:
+                lines.append(f"- 钩子模板：`{_hp}`")
+            lines.append(f"- 段落数：{gf.get('segment_count', 0)}")
+            funcs = gf.get("segment_functions") or []
+            if funcs:
+                lines.append("- 每段功能：" + " → ".join(
+                    f"`{_str(f)}`（{_SIG_ROLE_CN.get(_str(f), '')}）" for f in funcs))
+            rh = gf.get("rhetoric") or []
+            if rh:
+                lines.append(f"- 修辞：{', '.join(_str(r) for r in rh)}")
+            lines.append(f"- 人设原型：`{_str(gf.get('persona_archetype'))}`（{_SIG_PERSONA_CN.get(_str(gf.get('persona_archetype')), '')}）")
+            lines.append(f"- 节奏型：`{_str(gf.get('rhythm_type'))}`（{_SIG_RHYTHM_CN.get(_str(gf.get('rhythm_type')), '')}）")
+        ps = sig.get("platform_signals") or {}
+        if ps:
+            lines.append("**平台信号（B站专属）：**")
+            for _k, _v in ps.items():
+                lines.append(f"- {_str(_k)}：{_str(_v)}")
+        src = _str(sig.get("transcript_source"))
+        if src:
+            lines.append(f"- 转录来源：`{src}`")
+        lines.append("")
+
+    # 可复制模板（机器可读，供凝华消费）—— 置顶，与格式签名同属「可复用产出」
+    tpl = ft.get("reusable_template") or {}
+    if tpl.get("title_formula") or tpl.get("section_skeleton") or tpl.get("persona_tags"):
+        lines.append("**🧩 可复制骨架（拿来即用的结构 · 供下游自动生成脚本消费）：**")
+        if tpl.get("title_formula"):
+            lines.append(f"- 标题公式：{_str(tpl.get('title_formula'))}")
+        sk = tpl.get("section_skeleton") or []
+        if sk:
+            lines.append("- 段落骨架：")
+            for s in sk:
+                if not isinstance(s, dict):
+                    continue
+                ts = _str(s.get("ts"))
+                purpose = _str(s.get("purpose"))
+                lines.append(f"  - {purpose}" + (f" （{ts}）" if ts else ""))
+        pt = tpl.get("persona_tags") or []
+        if pt:
+            lines.append(f"- 人设标签：{'、'.join(_str(t) for t in pt)}")
+        sf = tpl.get("section_functions") or []
+        if sf:
+            lines.append(f"- 段落功能链：{' → '.join(_str(f) for f in sf)}")
+        lines.append("")
+
+    # ── 中段：核心提炼结论（AI 推断，已做保真自检）──
+    lines.append("> 💡 以下为核心提炼结论（由 AI 分析推断，非客观测量；带 ⚠️ 者缺字幕依据，请自行判断）")
+    lines.append("")
+
     # 钩子
     hook = ft.get("hook") or {}
     ht = _str(hook.get("hook_type"))
@@ -778,17 +930,12 @@ def _render_form_track(o: dict) -> str:
         if htext:
             flag = " ⚠️ 非逐字/无字幕依据" if htext in _ug_hook else ""
             lines.append(f"  - 钩子原句：{htext}" + (f" （{hook.get('ts','')}）" if hook.get("ts") else "") + flag)
-        lines.append("")
-
-    # 节奏（纯函数）
-    pac = ft.get("pacing") or {}
-    if pac:
-        tier_cn = {"short": "短视频(<3分钟)", "mid": "中视频(3-15分钟)", "long": "长视频(>15分钟)", "unknown": "未知"}
-        lines.append(
-            f"- **节奏**：{tier_cn.get(_str(pac.get('length_tier')), _str(pac.get('length_tier')))}｜"
-            f"语速 {pac.get('speech_rate_wpm', 0)} 字/分｜停顿 {pac.get('pause_count', 0)} 次"
-            f"（均 {pac.get('avg_pause_s', 0)} 秒）"
-        )
+            mh = _str(hook.get("mid_retention_hook"))
+            if mh:
+                lines.append(f"  - 中段留存钩子：{mh}")
+            ec = _str(hook.get("ending_cta"))
+            if ec:
+                lines.append(f"  - 结尾号召：{ec}")
         lines.append("")
 
     # 叙事结构
@@ -807,6 +954,9 @@ def _render_form_track(o: dict) -> str:
             lines.append(head)
             if purpose:
                 lines.append(f"  - 这节干嘛：{purpose}")
+            an = _str(s.get("arc_note"))
+            if an:
+                lines.append(f"  - 弧线衔接：{an}")
         lines.append("")
 
     # 人设
@@ -820,6 +970,9 @@ def _render_form_track(o: dict) -> str:
         tags = persona.get("tags") or []
         if tags:
             lines.append(f"- 标签：{'、'.join(_str(t) for t in tags)}")
+        arch = _str(persona.get("archetype"))
+        if arch:
+            lines.append(f"- 原型：`{arch}`（{_SIG_PERSONA_CN.get(arch, '')}）")
         lines.append("")
 
     # 修辞话术
@@ -838,37 +991,83 @@ def _render_form_track(o: dict) -> str:
             if ts:
                 item += f" （{ts}）"
             lines.append(item)
+            we = _str(d.get("why_effective"))
+            if we:
+                lines.append(f"  - 为何有效：{we}")
+            ly = _str(d.get("layer"))
+            if ly:
+                lines.append(f"  - 分层：{ly}")
         lines.append("")
 
-    # 可复制模板（机器可读，供凝华消费）
-    tpl = ft.get("reusable_template") or {}
-    if tpl.get("title_formula") or tpl.get("section_skeleton") or tpl.get("persona_tags"):
-        lines.append("**可复制骨架（供下游自动生成脚本消费）：**")
-        if tpl.get("title_formula"):
-            lines.append(f"- 标题公式：{_str(tpl.get('title_formula'))}")
-        sk = tpl.get("section_skeleton") or []
-        if sk:
-            lines.append("- 段落骨架：")
-            for s in sk:
-                if not isinstance(s, dict):
-                    continue
-                ts = _str(s.get("ts"))
-                purpose = _str(s.get("purpose"))
-                lines.append(f"  - {purpose}" + (f" （{ts}）" if ts else ""))
-        pt = tpl.get("persona_tags") or []
-        if pt:
-            lines.append(f"- 人设标签：{'、'.join(_str(t) for t in pt)}")
+    # 教程专属维度（#270，仅教学类内容）
+    tut = ft.get("tutorial_affordance") or {}
+    if tut.get("applicable") and (tut.get("is_tutorial") or tut.get("knowledge_scaffold")):
+        ks = tut.get("knowledge_scaffold") or {}
+        pp = tut.get("pitfall_preemption") or {}
+        der = tut.get("demo_explain_ratio") or {}
+        lines.append("**教程专属分析（#270 · 仅教学类）：**")
+        if ks:
+            items = []
+            if ks.get("problem_defined"):
+                items.append("问题定义")
+            if ks.get("prerequisites"):
+                items.append("前置条件")
+            if ks.get("steps_broken"):
+                items.append("步骤拆解")
+            if ks.get("verified_result"):
+                items.append("成果验证")
+            if ks.get("transferable"):
+                items.append("迁移应用")
+            if items:
+                lines.append(f"- 知识脚手架：`{' / '.join(items)}` 完整")
+            miss = ks.get("missing") or []
+            if miss:
+                lines.append(f"- 脚手架缺失：`{', '.join(_str(m) for m in miss)}`")
+            elif items:
+                lines.append("- 脚手架缺失：无明显缺失")
+        if pp:
+            if pp.get("has_pitfall_warning"):
+                ex = pp.get("examples") or []
+                lines.append(f"- 坑预判：有（{'；'.join(_str(e) for e in ex[:3])}）")
+            else:
+                lines.append("- 坑预判：未提前讲常见坑")
+        if der:
+            dp = der.get("demo_pct")
+            ep = der.get("explain_pct")
+            if dp is not None or ep is not None:
+                dp_s = f"{dp}" if dp is not None else "?"
+                ep_s = f"{ep}" if ep is not None else "?"
+                lines.append(f"- 演示:讲解比：演示 {dp_s}% / 讲解 {ep_s}%（弱估算）")
+                n = _str(der.get("note"))
+                if n:
+                    lines.append(f"  - 估算依据：{n}")
         lines.append("")
 
-    # 情绪曲线（弹幕弱代理）
+    # 评论情感代理（FT6，炼真实算弱代理）
     emo = ft.get("emotion_proxy") or {}
     if emo:
-        tl = emo.get("timeline") or []
+        n = emo.get("n_comments", 0)
+        dist = emo.get("distribution") or {}
+        dom = _str(emo.get("dominant"))
         note = _str(emo.get("note"))
-        if tl:
-            lines.append(f"- **情绪/留存代理**：弹幕密度时间轴 {len(tl)} 段（{_FORM_WEAK_NOTE}）")
+        if n:
+            _emo_cn = {"positive": "正向", "negative": "负向", "question": "疑问", "neutral": "中性"}
+            lines.append(f"- **评论情感代理**（{n} 条高赞/置顶评论 · 弱代理）：")
+            parts = []
+            for k in ("positive", "negative", "question", "neutral"):
+                v = dist.get(k, 0)
+                if v:
+                    parts.append(f"{_emo_cn.get(k, k)} {v}")
+            if parts:
+                lines.append("  - 分布：" + " / ".join(parts))
+            if dom:
+                lines.append(f"  - 主导情绪：{_emo_cn.get(dom, dom)}")
+            samples = emo.get("samples") or {}
+            for cat in ("positive", "negative", "question"):
+                for s in (samples.get(cat) or [])[:2]:
+                    lines.append(f"  - 例（{_emo_cn.get(cat, cat)}）：{s}")
         elif note:
-            lines.append(f"- **情绪/留存代理**：{note}")
+            lines.append(f"- **评论情感代理**：{note}")
         lines.append("")
 
     # 说服包装强度（G1 反向桥）
@@ -881,17 +1080,67 @@ def _render_form_track(o: dict) -> str:
         else:
             desc, note = "低包装", "（包装较轻，未验证证据仍请自行判断）"
         lines.append(f"- **说服包装强度**：{polish}（{desc}{note}）")
+        lines.append("  - 说明：此项衡量「修辞/权威包装密度」（G1 反向桥，喂验真线）；"
+                      "与结论卡「结构表达完整度」是两个独立维度——后者衡量形式结构是否完整"
+                      "（钩子/段数/人设/节奏），二者不相关，数值不同属正常，请勿混读。")
         lines.append("")
 
-    # 形式保真自检（G2）
+    # ── 底段：客观测量值（基于字幕时间戳计算，非 AI 推断）──
+    lines.append("> 📐 以下为客观测量值（基于字幕时间戳自动计算，非 AI 推断；可用于横向对比同类型视频）")
+    lines.append("")
+
+    # 节奏（纯函数）
+    pac = ft.get("pacing") or {}
+    if pac:
+        tier_cn = {"short": "短视频(<3分钟)", "mid": "中视频(3-15分钟)", "long": "长视频(>15分钟)", "unknown": "未知"}
+        lines.append(
+            f"- **节奏**：{tier_cn.get(_str(pac.get('length_tier')), _str(pac.get('length_tier')))}｜"
+            f"语速 {pac.get('speech_rate_wpm', 0)} 字/分｜停顿 {pac.get('pause_count', 0)} 次"
+            f"（均 {pac.get('avg_pause_s', 0)} 秒）"
+        )
+        lines.append("")
+
+    # 时间内核（#268）：节奏拐点 × 留人钩子 弱联动
+    _pac = ft.get("pacing") or {}
+    _turns = _pac.get("rhythm_turns") or []
+    _mh = _str((ft.get("hook") or {}).get("mid_retention_hook"))
+    if _turns or _mh:
+        lines.append("**时间内核（#268 · 节奏拐点 × 留人钩子）：**")
+        if _turns:
+            _tstr = "、".join(
+                f"{_t.get('t_sec', 0) // 60:02d}:{_t.get('t_sec', 0) % 60:02d}"
+                f"（{'加速' if _t.get('direction') == 'faster' else '减速'}）"
+                for _t in _turns[:6]
+            )
+            lines.append(f"- 节奏拐点：{_tstr}")
+            lines.append("- 联动建议：中段留存钩子宜落在「由慢转快/低潮转高潮」拐点处以拉回注意力"
+                          "（弱联动说明，钩子无精确时间戳）")
+        if _mh:
+            lines.append(f"- 中段留存钩子：{_mh}")
+        lines.append("")
+
+    # 形式保真自检（G2）：复用 mDeBERTa-XNLI 蕴含判定
     faith = ft.get("form_faithfulness") or {}
     checked = faith.get("checked")
     if checked:
         ug = faith.get("ungrounded") or []
-        if ug:
-            lines.append(f"_形式保真自检：{checked} 项已核对，{len(ug)} 项无字幕依据（{', '.join(_str(u.get('text',''))[:30] for u in ug)}）_")
+        method = faith.get("method")
+        if method == "no_subtitles":
+            lines.append("_形式保真自检：无字幕，无法核查（降级）_")
+        elif method == "nli_unavailable":
+            lines.append("_形式保真自检：NLI 模型未加载，钩子依据核查降级跳过（宁漏不误杀）；段落时间戳仍核对_")
         else:
-            lines.append(f"_形式保真自检：{checked} 项已核对，均能在字幕找到依据_")
+            if ug:
+                details = "；".join(
+                    f"{_str(u.get('text', ''))[:30]}"
+                    + (f"（NLI {u['nli']['label']}：ent={u['nli']['ent']} con={u['nli']['con']} neu={u['nli']['neu']}）"
+                       if isinstance(u.get("nli"), dict) else "")
+                    for u in ug
+                )
+                lines.append(f"_形式保真自检：{checked} 项已核对，{len(ug)} 项无字幕依据（{details}）_")
+            else:
+                tag = "mDeBERTa-XNLI 蕴含判定" if method == "nli_entail" else "段落时间戳核对"
+                lines.append(f"_形式保真自检：{checked} 项已核对，均能在字幕找到依据（{tag}）_")
         lines.append("")
 
     return "\n".join(lines)
@@ -935,7 +1184,7 @@ def build_ingestion_frontmatter(out) -> dict:
       epistemic_status /
       trust_score         ← compute_verdict 结果（0-5，单一信任出口）
       auto_summary        ← 提炼结果（gist，含防御性回退）
-      ext_num1            ← 验真自洽置信 out.truth_track["self_consistency"]（§5.4）
+      # ext_num1（①抽取稳定性）已不再作为字段写入（用户决策 B），仅在报告正文展示
       ext_text1           ← 验真方法字符串（审计溯源）
       refined_status      ← out.status 映射 ok/needs_review/failed
       title / author(up_name) / source_url ← 溯源透传（input_ref，parser 已提取）
@@ -1045,11 +1294,10 @@ def build_ingestion_frontmatter(out) -> dict:
     if inp_pub:
         fm["publish_date"] = str(inp_pub)
 
-    # 验真：ext_num1 自洽置信（§5.4）；ext_text1 验真方法（审计）
+    # 验真：ext_text1 验真方法（审计）
+    # 注：ext_num1（①抽取稳定性）已不再作为字段传递（用户决策 B），仅在报告正文
+    #     「信任分计算」章节展示；tt 仍供下方 is_personal / temporal_nature 使用。
     tt = o.get("truth_track") or {}
-    sc = tt.get("self_consistency")
-    if isinstance(sc, (int, float)):
-        fm["ext_num1"] = round(float(sc), 3)
 
     # 决策 Y：is_personal（是否个人经验）—— 炼真实产（truth_track.is_personal，强信号）
     if "is_personal" in tt:
@@ -1193,6 +1441,7 @@ def render_report(out, inp=None) -> str:
         # 内容线（字幕输入）：按内容类型渲染，带关键原话兜底 / 高光块 / 保真标注
         sections = [
             _render_verdict_card(o),
+            _render_trust_formula(o),
             _render_truth_track(o),
             _render_form_track(o),
             _render_content_summary(o),
@@ -1208,6 +1457,7 @@ def render_report(out, inp=None) -> str:
         # 旧通用路径（非字幕输入）
         sections = [
             _render_verdict_card(o),
+            _render_trust_formula(o),
             _render_truth_track(o),
             _render_form_track(o),
             _render_summary(o),

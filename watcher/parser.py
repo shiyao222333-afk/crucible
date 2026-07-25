@@ -154,6 +154,7 @@ def parse_transit_md(path: str | Path) -> AlbedoInput:
                 "engagement": _parse_engagement(fields),
             },
             published=fields.get("pubdate", "") or "",
+            subtitle_source=fields.get("subtitle_source", "") or "",
         )
 
     # —— 字幕 ——
@@ -256,4 +257,5 @@ def parse_transit_md(path: str | Path) -> AlbedoInput:
         comments_top=comments_top,
         ai_conclusion=ai_conclusion,
         play_analysis=play_analysis,
+        subtitle_source=fields.get("subtitle_source", "") or "",
     )
