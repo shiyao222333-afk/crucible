@@ -65,7 +65,7 @@ def _is_alive(pid: int) -> bool:
         try:
             out = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}"],
-                capture_output=True, text=True,
+                capture_output=True, text=True, encoding="gbk", errors="ignore",
             )
             # 进程不存在时 tasklist 返回「INFO: No tasks are running」（中文系统为「没有运行的任务」）
             if "No tasks" in out.stdout or "没有" in out.stdout:
@@ -155,6 +155,17 @@ def main() -> None:
     _claim_lock()
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
+    # 启动期预热 Layer2 验真模型（mDeBERTa-XNLI）：消除首轮精炼请求的加载竞态降级
+    # （r1 自检降级根因——模型「第一次用到才加载」，首轮太早触发未就绪）。
+    # graceful：失败仅告警、**绝不阻塞 watcher 启动**，首轮降级后后续请求仍会自动重试加载。
+    try:
+        from core import minicheck_verify
+        if minicheck_verify.warmup():
+            logger.info("Layer2 mDeBERTa-XNLI 启动预热完成（首轮精炼不再竞态降级）")
+        else:
+            logger.warning("Layer2 预热未就绪（权重缺失？）：首个精炼请求将降级，后续自动重试加载")
+    except Exception as e:
+        logger.warning(f"Layer2 预热调用异常（不影响 watcher 继续运行）：{e}")
     # 空闲自动退出（默认关闭；设 ALBEDO_WATCHER_IDLE_EXIT_MINUTES>0 开启，单位分钟）
     idle_minutes = float(os.getenv("ALBEDO_WATCHER_IDLE_EXIT_MINUTES", "0") or "0")
     if idle_minutes > 0:

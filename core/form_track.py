@@ -587,7 +587,9 @@ def form_faithfulness(hook: dict, segments: list, subtitle_lines: list) -> dict:
       entailment(被字幕支持) → 有据；contradiction / neutral(字幕无依据) → 未锚定（标出）。
     钩子契约允许「逐字或近义」，NLI 在语义层判定，不吃字面，故近义改写不会误杀。
     段落 ts 另做数字归一化比对（结构性检查，不需要 NLI）。
-    模型不可用（nli_entail 返回 None）→ 降级跳过钩子核查、不标未锚定（宁漏不误杀）。
+    nli_entail 返回 None 有两种不同根因，必须区分（否则会误报「模型未加载」式降级）：
+      - 模型未加载 / 推理失败 → method="nli_unavailable"（真降级，宁漏不误杀）
+      - 钩子有文本但首段字幕无可用依据文本（premise 为空）→ method="nli_no_premise"（非模型问题、非降级，仅无从核查）
     无字幕 → checked=0。
     """
     from core.minicheck_verify import nli_entail  # 延迟导入，无 torch 时仍可不崩
@@ -599,14 +601,24 @@ def form_faithfulness(hook: dict, segments: list, subtitle_lines: list) -> dict:
     nli_checked = False
     if hook_text:
         premise = _build_faith_premise(subs)
-        r = nli_entail(premise, hook_text) if premise else None
-        if r is not None:
-            nli_checked = True
-            if r["label"] != "supported":
-                ungrounded.append({
-                    "what": "hook_text", "text": hook_text,
-                    "nli": {"label": r["label"], "ent": r["ent"], "con": r["con"], "neu": r["neu"]},
-                })
+        if premise:
+            r = nli_entail(premise, hook_text)
+            if r is not None:
+                nli_checked = True
+                if r["label"] != "supported":
+                    ungrounded.append({
+                        "what": "hook_text", "text": hook_text,
+                        "nli": {"label": r["label"], "ent": r["ent"], "con": r["con"], "neu": r["neu"]},
+                    })
+                method = "nli_entail"
+            else:
+                # nli_entail 返回 None：模型未加载 / 推理失败（真降级），不是「无依据可查」
+                method = "nli_unavailable"
+        else:
+            # 钩子有文本，但首段字幕无任何可用依据文本 → 无从核查（非模型问题、非降级）
+            method = "nli_no_premise"
+    else:
+        method = "segment_only"
     # 段落 ts 结构性核对（保留，数字归一化容格式差）
     subs_blob = "\n".join(f"[{s.get('ts', '')}] {s.get('text', '')}" for s in subs)
     subs_norm = "".join(ch for ch in subs_blob if ch.isalnum())
@@ -618,10 +630,6 @@ def form_faithfulness(hook: dict, segments: list, subtitle_lines: list) -> dict:
         if not ts_norm or ts_norm not in subs_norm:
             ungrounded.append({"what": "segment_ts", "text": ts})
     checked = (1 if hook_text else 0) + len(segments or [])
-    if hook_text:
-        method = "nli_entail" if nli_checked else "nli_unavailable"
-    else:
-        method = "segment_only"
     return {"checked": checked, "ungrounded": ungrounded, "method": method, "nli_checked": nli_checked}
 
 

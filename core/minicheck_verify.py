@@ -64,10 +64,34 @@ def _load():
             _model = _model.cuda()
         _model.eval()
         logger.info("Layer2 mDeBERTa-XNLI 已加载（local=%s, gpu=%s）", LOCAL_DIR, torch.cuda.is_available())
+        return _model  # 关键：加载成功必须返回模型，否则调用方拿到 None → 验真永不生效（原始隐藏 bug）
     except Exception as e:
         logger.warning("Layer2 模型加载失败（权重未下全？）：%s", e)
-        _model = False
-        return _model if _model else None
+        # 关键修复（r1 首轮竞态根因之一）：失败保持 None，**不**缓存为 False。
+        # 旧实现缓存 False → `if _model is not None: return _model` 永久命中 → 首轮
+        # 预热/加载失败后所有请求永久降级且永不重试。改为 None 让下次调用自动重试（自愈）。
+        _model = None
+        _tokenizer = None
+        return None
+
+
+def warmup() -> bool:
+    """启动期预热 mDeBERTa-XNLI（消首轮竞态降级）。
+
+    在炼真 watcher 进程启动、进入处理循环前调用一次，让首个精炼请求到来时
+    模型已就绪，避免「首轮触发懒加载 → 竞态降级」（即 r1 自检降级根因）。
+
+    设计原则（不引入 bug）：
+      - 失败仅 warning，**绝不抛异常**，调用方（watcher 启动）必须能继续运行。
+      - 返回 True/False 表示是否就绪；调用方据返回值决定要不要告警，但不阻塞。
+      - 内部 _load() 已保证加载失败时 _model 回 None（可自愈重试），不会永久降级。
+    """
+    try:
+        model = _load()
+    except Exception as e:  # 任何意外都不应拖垮启动
+        logger.warning("Layer2 预热异常（首个请求将降级，后续自动重试）：%s", e)
+        return False
+    return model is not None
 
 
 def nli_entail(premise: str, hypothesis: str) -> Optional[dict]:

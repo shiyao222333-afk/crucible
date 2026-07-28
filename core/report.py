@@ -1128,7 +1128,9 @@ def _render_form_track(o: dict) -> str:
         if method == "no_subtitles":
             lines.append("_形式保真自检：无字幕，无法核查（降级）_")
         elif method == "nli_unavailable":
-            lines.append("_形式保真自检：NLI 模型未加载，钩子依据核查降级跳过（宁漏不误杀）；段落时间戳仍核对_")
+            lines.append("_形式保真自检：NLI 模型未加载/不可用，钩子依据核查降级跳过（宁漏不误杀）；段落时间戳仍核对_")
+        elif method == "nli_no_premise":
+            lines.append("_形式保真自检：钩子有文本，但首段字幕无可用依据文本，钩子依据核查跳过（非模型问题，段落时间戳仍核对）_")
         else:
             if ug:
                 details = "；".join(
