@@ -73,7 +73,7 @@
 ```mermaid
 flowchart LR
     subgraph 上游
-    N[Nigredo 馏析<br/>采集+Whisper转写]
+    N[Nigredo 馏析<br/>采集+语音转写(引擎可切换)]
     end
     N -->|字幕文本| AL[Albedo 炼真]
 
