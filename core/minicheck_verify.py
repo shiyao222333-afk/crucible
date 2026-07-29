@@ -159,11 +159,24 @@ def nli_entail(premise: str, hypothesis: str) -> Optional[dict]:
         return None
 
 
-def verify_claims(claims: list, corpus: list = None, max_claims: int = 40) -> bool:
-    """对逐条断言就地写 accuracy / confidence / evidence_grade / epistemic_status / reasoning。
+def verify_claims(claims: list, corpus: list = None, max_claims: int = 40,
+                 write_field: str = "accuracy") -> bool:
+    """对逐条断言就地写验真结论。
 
-    与旧 MiniCheck 版接口完全一致：claims 为 ClaimVerification 列表（就地修改），
-    corpus 为字幕原文 list[str]。返回是否实际跑了模型（False=无可验目标，属正常；模型缺失则抛 RuntimeError 而非静默降级）。
+    write_field="accuracy"（默认，外部验证路径）：写 accuracy / confidence /
+        evidence_grade / epistemic_status，作为信任分(verdict)的正向证据。
+    write_field="faithfulness"（来源自洽·字幕作证据）：Layer2 字幕核验本质是「证明 x=x」
+        的循环论证，不构成外部验证，故只写 faithfulness（忠实度门，防抽取幻觉），
+        **不写 accuracy**（不驱动 trust_score）。supported→grounded /
+        contradicted→ungrounded / neutral→不动（保留 CE3 已设值）。
+
+    ⚠️ AI 设计决策（非用户指令，待确认）：当前唯一调用方（verify_claims_web）传
+    write_field="faithfulness"，即 Layer2 不再抬高 trust_score。真值收敛交给熔知
+    跨源/跨视频矛盾检测（原设计 C）。
+
+    与旧 MiniCheck 版接口一致：claims 为 ClaimVerification 列表（就地修改），
+    corpus 为字幕原文 list[str]。返回是否实际跑了模型（False=无可验目标，属正常；
+    模型缺失则抛 RuntimeError 而非静默降级）。
     """
     model = _load()   # 模型缺失抛 RuntimeError（fail-fast），不静默降级 L1
 
@@ -205,6 +218,15 @@ def verify_claims(claims: list, corpus: list = None, max_claims: int = 40) -> bo
                 logits = model(**inputs).logits
                 probs = F.softmax(logits, dim=-1)[0]
             p_ent, p_con, p_neu = float(probs[ent_i]), float(probs[con_i]), float(probs[neu_i])
+            if write_field == "faithfulness":
+                # 来源自洽(循环) → 忠实度门，不进信任分（AI 设计决策，非用户指令，待确认）
+                if p_con >= p_ent and p_con >= p_neu:
+                    c["faithfulness"] = "ungrounded"
+                elif p_ent >= p_neu:
+                    c["faithfulness"] = "grounded"
+                c["layer2_conf"] = round(max(p_ent, p_con, p_neu), 4)
+                continue
+            # 默认：外部验证 → accuracy（驱动信任分）
             if p_con >= p_ent and p_con >= p_neu:
                 c["accuracy"] = "contradicted"
                 c["confidence"] = round(p_con, 4)

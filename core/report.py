@@ -812,8 +812,10 @@ def _render_truth_track(o: dict) -> str:
         elif hl == 1:
             notes.append("～ 弱保留语")
         if _str(c.get("accuracy")) == "supported":
-            notes.append("✅ 已核验支持（mDeBERTa 本地字幕核验命中）")
-        elif _str(c.get("accuracy")) == "unverified":
+            notes.append("✅ 已外部核验支持（Layer3 联网核查命中）")
+        elif _str(c.get("faithfulness")) == "grounded":
+            notes.append("🔗 来源自洽（字幕命中·Layer2 忠实度门，非外部验证）")
+        else:
             notes.append("❓ 本地字幕核验未命中（默认未验证，非假）")
         if notes:
             lines.append("  - " + "；".join(notes))
@@ -835,6 +837,7 @@ def _render_truth_track(o: dict) -> str:
         lines.append("**🔍 被过滤主张（审计 · 如误杀请告诉我，我调阈值）：**")
         _stage_cn = {
             "AE1_water": "AE1 水词/过渡句",
+            "AE1_question": "AE1 疑问句(非事实主张)",
             "AE1_noncheckworthy": "AE1 非可证伪(观点/主观)",
             "L0.5_ungrounded": "Layer0.5 防瞎编(字幕无依据)",
         }
@@ -1095,8 +1098,10 @@ def _render_form_track(o: dict) -> str:
         lines.append("")
 
     # 教程专属维度（#270，仅教学类内容）
+    # 收紧门控：仅当 is_tutorial=True 才渲染（与形式轴模板同范式——按视频题材出现/消失），
+    # 不再因 knowledge_scaffold 为真而在非教学视频上误显示「教程专属分析」。
     tut = ft.get("tutorial_affordance") or {}
-    if tut.get("applicable") and (tut.get("is_tutorial") or tut.get("knowledge_scaffold")):
+    if tut.get("applicable") and tut.get("is_tutorial"):
         ks = tut.get("knowledge_scaffold") or {}
         pp = tut.get("pitfall_preemption") or {}
         der = tut.get("demo_explain_ratio") or {}

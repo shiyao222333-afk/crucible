@@ -97,6 +97,15 @@ _CLAIM_SYSTEM = """你是验真断言抽取器，隶属于「炼真(Albedo)」�
    - hedge_level: 0(绝对,无保留) / 1(弱保留,如"比较""往往") / 2(强模糊,如"可能""大概""据说")
    - weasel_flag: 是否含水词（"研究表明""专家说""大多数人同意"等无具体出处的权威暗示）
 
+抽取优先级（主张要有「跨视频价值」）：
+   - 优先抽取脱离本视频仍成立 / 有用的断言：可泛化的原理或规律、可复用的方法或步骤、
+     决策相关事实、反常识结论、可证伪的硬结论。
+   - 对「仅描述本视频讲了什么 / 做了什么」的纯叙述重述（如"本视频用 3 步演示了 X"
+     "作者强调 Y 很重要"）显著降权——除非它同时承载可泛化的知识，否则不抽。
+   - 同一条原话既能读成叙述也能读成原理时，抽取其「可泛化」的那一面
+     （例：原话"我试了 3 种方法只有 A 稳定" → 抽"A 在该场景下比 B/C 更稳定"这一可迁移结论，
+     而非"作者试了 3 种方法"）。
+
 输出保持紧凑：quote 为原话片段（≤40 字），其余字段为短枚举标签。
 只输出 JSON（不要解释）：
 {
@@ -123,7 +132,7 @@ def extract_claims(source_items: list, title: str, llm_kwargs: dict = None) -> l
     # 仍失败仅跳过该页（保持"不臆断、不阻断"），其余页正常合并去重。
     llm_kwargs = llm_kwargs or {}
     all_claims = []
-    seen = set()
+    seen = set()  # 存 _norm_quote 键，归一化去重（捕获 LLM 带回上下文装饰等变体）
     n_pages = (len(items) + CLAIM_PAGE - 1) // CLAIM_PAGE
     for pi in range(0, len(items), CLAIM_PAGE):
         page = items[pi:pi + CLAIM_PAGE]
@@ -139,12 +148,13 @@ def extract_claims(source_items: list, title: str, llm_kwargs: dict = None) -> l
         ]
         for c in _extract_one_page(msgs, label, llm_kwargs, RESPONSE_FORMAT):
             quote = (c.get("quote") or "").strip()
-            if not quote or quote in seen:
+            key = _norm_quote(quote)
+            if not quote or key in seen:
                 continue
-            seen.add(quote)
+            seen.add(key)
             ts = (c.get("ts") or "").strip()
             all_claims.append(_new_claim_dict(c, len(all_claims), ts))
-    return all_claims
+    return _dedup_claims(all_claims)
 
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -162,6 +172,15 @@ _CLAIM_SKELETON_SYSTEM = """你是验真断言抽取器，隶属于「炼真(Alb
    - check_worthy: 是否"可证伪的事实主张"（personal/opinion 多为 False，public+factual 为 True）
    - hedge_level: 0(绝对,无保留) / 1(弱保留,如"比较""往往") / 2(强模糊,如"可能""大概""据说")
    - weasel_flag: 是否含水词（"研究表明""专家说""大多数人同意"等无具体出处的权威暗示）
+
+抽取优先级（主张要有「跨视频价值」）：
+   - 优先抽取脱离本视频仍成立 / 有用的断言：可泛化的原理或规律、可复用的方法或步骤、
+     决策相关事实、反常识结论、可证伪的硬结论。
+   - 对「仅描述本视频讲了什么 / 做了什么」的纯叙述重述（如"本视频用 3 步演示了 X"
+     "作者强调 Y 很重要"）显著降权——除非它同时承载可泛化的知识，否则不抽。
+   - 同一条原话既能读成叙述也能读成原理时，抽取其「可泛化」的那一面
+     （例：原话"我试了 3 种方法只有 A 稳定" → 抽"A 在该场景下比 B/C 更稳定"这一可迁移结论，
+     而非"作者试了 3 种方法"）。
 
 输出保持紧凑：quote 为原话片段（≤40 字），其余字段为短枚举标签。
 只输出 JSON（不要解释）：
@@ -263,22 +282,17 @@ def extract_claims_self_consistent(
     kept = [o for o in occurrences if freq[o["_key"]] >= MIN_FREQ or _is_exempt(o)]
     # 稳定排序：频率高者优先；同频时豁免者优先（输出顺序稳定，便于报告对比）
     kept.sort(key=lambda o: (-freq[o["_key"]], 0 if _is_exempt(o) else 1))
-    # 跨轮去重（同一主张只留首次出现）
-    seen = set()
-    final = []
+    # 跨轮去重（同一主张只留首次出现）+ 同 ts 近义去重（防报告重复）
     for o in kept:
-        if o["_key"] in seen:
-            continue
-        seen.add(o["_key"])
         o.pop("_key", None)
-        final.append(o)
+    final = _dedup_claims(kept)
     # 重排 claim_id 连续（c0..c{n-1)）
     for i, o in enumerate(final):
         o["claim_id"] = f"c{i}"
     # ① 抽取稳定性（仅报告展示，不进契约字段）：通过频率门槛/豁免的主张数 ÷ 总候选主张数。
     # 越高=抽取越稳定自洽；非抽样/空输入由调用方记 1.0。
     total_candidates = len(freq)
-    passed = len(seen)
+    passed = len(final)
     consistency = round(passed / total_candidates, 3) if total_candidates else 1.0
     return final, consistency
 
@@ -530,6 +544,86 @@ def faithfulness_check(claims: list, subtitle_lines: list) -> tuple:
     return claims, ungrounded
 
 
+def _is_question_claim(quote: str) -> bool:
+    """疑问句/反问过滤（AE1 闸门用）：命中即非可证伪事实主张，验真线跳过。
+
+    判定规则（确定性，零 LLM）：
+    - 以问号（？/?）结尾 → 疑问句；
+    - 以疑问语气词（吗/呢/咋/怎/为什么/如何/怎样/啥/哪/谁/几）结尾（可带可不带问号）→ 疑问句。
+    注：修辞反问（如"这不就是割韭菜吗？"）也会被滤除——按用户决策，疑问句不应被当事实主张去验真；
+    若后续发现误杀修辞反问，可调宽此规则。
+    """
+    q = (quote or "").strip()
+    if not q:
+        return True
+    if q.endswith(("？", "?")):
+        return True
+    if re.search(r"(吗|呢|咋|怎|为什么|如何|怎样|啥|哪[儿里]?|谁|几)\s*[？?]?$", q):
+        return True
+    return False
+
+
+def _quote_similar(a: str, b: str) -> float:
+    """两主张近义度（0~1）：字符 Jaccard + 归一化互含。用于同 ts 近义去重。"""
+    a, b = (a or "").strip(), (b or "").strip()
+    if not a or not b:
+        return 0.0
+    sa, sb = set(a), set(b)
+    if sa and sb:
+        jac = len(sa & sb) / len(sa | sb)
+    else:
+        jac = 0.0
+    na, nb = _norm_quote(a), _norm_quote(b)
+    contain = 1.0 if (na and nb and (na in nb or nb in na)) else 0.0
+    return max(jac, contain)
+
+
+def _dedup_claims(claims: list) -> list:
+    """去重近义主张（防报告同 ts 重复出现 / 同源主张多份）。
+
+    两道关：
+    1) 归一化 quote 完全相同 → 留首次（捕获 LLM 带回上下文装饰等变体，对齐自一致性路径）；
+    2) 同 ts 下两 quote 近义（Jaccard≥0.85 或归一化互含）→ 留信息更完整（更长）者。
+    返回顺序保持原序（按首次出现），claim_id 由调用方重排。
+    """
+    if not claims:
+        return claims
+    # 1) 归一化精确去重
+    seen_norm = set()
+    step1 = []
+    for c in claims:
+        key = _norm_quote(c.get("quote", ""))
+        if not key or key in seen_norm:
+            continue
+        seen_norm.add(key)
+        step1.append(c)
+    # 2) 同 ts 近义去重
+    from collections import defaultdict
+    by_ts = defaultdict(list)
+    for idx, c in enumerate(step1):
+        by_ts[c.get("ts", "")].append((idx, c))
+    final = []
+    for ts, group in by_ts.items():
+        if len(group) <= 1 or not ts:
+            final.extend(c for _, c in group)
+            continue
+        kept_pos = set(range(len(group)))
+        for i in range(len(group)):
+            if i not in kept_pos:
+                continue
+            for j in range(i + 1, len(group)):
+                if j not in kept_pos:
+                    continue
+                a = group[i][1].get("quote", "")
+                b = group[j][1].get("quote", "")
+                if _quote_similar(a, b) >= 0.85:
+                    drop, keep = (i, j) if len(a) <= len(b) else (j, i)
+                    kept_pos.discard(drop)
+        # 按原始出现顺序回填（保持报告稳定）
+        final.extend(group[k][1] for k in sorted(kept_pos))
+    return final
+
+
 def _is_water_claim(quote: str) -> bool:
     """确定性水主张检测（D 任务 #163）：命中任一即非可证伪事实主张，AE1 闸门强制剔除。
 
@@ -743,6 +837,13 @@ def verify_claims_web(claims: list, llm_kwargs: dict = None, subtitle_lines: lis
     逐条 supported/contradicted（见 core/minicheck_verify.py）。
     subtitle_lines（视频字幕原文）作为证据语料 docs，避免用断言自身当证据导致自指误判。
 
+    ⚠️ AI 设计决策（非用户指令，待确认）：字幕作证据语料 = 来源自洽检查（证明 x=x），
+    不构成外部验证。故 Layer2 结果**只作为忠实度门**（faithfulness），不写 accuracy
+    （信任分字段），避免循环论证抬高 trust_score。supported→faithfulness=grounded
+    （CE3 已做，冗余无害）；contradicted→faithfulness=ungrounded（补捉 CE3 漏掉的
+    抽取幻觉）；unverified→不动。accuracy 保持 unverified（诚实：单源未外部验证）。
+    真值收敛交给熔知跨源/跨视频矛盾检测（原设计 C）。
+
     用户铁律（模型没加载=部署 bug=报错）：verify_claims 在模型缺失/加载失败时抛 RuntimeError，
     此处**不捕获静默降级**，让其上抛使精炼请求失败（fail-fast），避免产出与证据不符的
     错误结论。旧实现的"权重缺失→标 unverified 继续跑"正是 L1/L4 漂移与误判根源，已废。
@@ -751,7 +852,8 @@ def verify_claims_web(claims: list, llm_kwargs: dict = None, subtitle_lines: lis
     from core.minicheck_verify import verify_claims
     # 模型缺失/加载失败 → verify_claims 抛 RuntimeError → 直接上抛（fail-fast），
     # 不在此吞成 warning 后继续跑 L1。精炼请求会失败并明确报错，符合"双路径同结果"铁律。
-    layer2_ran = verify_claims(claims, corpus=subtitle_lines)
+    # write_field="faithfulness"：Layer2 字幕核验仅作忠实度门，不驱动信任分（见函数 docstring）。
+    layer2_ran = verify_claims(claims, corpus=subtitle_lines, write_field="faithfulness")
     if layer2_ran:
         return
     # 模型已就绪但无 check_worthy 的公开事实主张可验（如全为观点/个人主张）——正常情况，
@@ -919,6 +1021,18 @@ def _run_truth_track(
         #    不占 Layer0.5 NLI / Layer1~2 验真预算，不污染判定。
         claims_ae1_dropped = 0
         if claims:
+            n0 = len(claims)
+            # 疑问句/反问过滤（非事实主张，验真线跳过）
+            questions = [c for c in claims if _is_question_claim(c.get("quote", ""))]
+            if questions:
+                logger.info("AE1 疑问句过滤：剔除 %d 条疑问句", len(questions))
+                for c in questions:
+                    dropped_audit.append({
+                        "quote": c.get("quote", ""), "ts": c.get("ts", ""),
+                        "stage": "AE1_question",
+                        "reason": "疑问句/反问（非可证伪事实主张，验真线跳过）",
+                    })
+                claims = [c for c in claims if not _is_question_claim(c.get("quote", ""))]
             water = [c for c in claims if _is_water_claim(c.get("quote", ""))]
             if water:
                 logger.info("AE1 确定性水主张过滤：剔除 %d 条水词/过渡句/碎片", len(water))
@@ -942,12 +1056,15 @@ def _run_truth_track(
                         "reason": "非可证伪事实主张（观点/主观感受，验真线跳过）",
                     })
             filtered = [c for c in non_water if c.get("check_worthy")]
-            claims_ae1_dropped = len(non_water) - len(filtered) + len(water)
+            claims_ae1_dropped = n0 - len(filtered)
             claims = filtered
             if claims_ae1_dropped:
-                logger.info("AE1 可证伪性闸门：剔除 %d 条非可证伪/水主张", claims_ae1_dropped)
+                logger.info("AE1 可证伪性闸门：剔除 %d 条非可证伪/水/疑问句主张", claims_ae1_dropped)
         # ── CE3 确定性忠实性自检（标记 grounded/ungrounded，不硬删）──
         kept, ce_dropped = faithfulness_check(claims, subtitle_lines)
+        # ── Layer2 逐条验真（字幕作证据，仅作忠实度门，不驱动信任分）──
+        # 必须在 Layer0.5 守卫前：其 ungrounded 结论才能被守卫丢弃（防抽取幻觉兜底）。
+        verify_claims_web(kept, llm_kwargs, subtitle_lines)
         # ── C 任务 #162：主张 ts 回填真实值（溯源断点修复）──
         # faithfulness_check 已用 _substring_match_ts 算出 anchor_ts（真实字幕位置），
         # 但主张主字段 ts 常因 LLM 不可靠填 00:00；此处确定性回填，保证报告溯源可点。
@@ -974,8 +1091,6 @@ def _run_truth_track(
         detect_rhetoric(kept, clean_text)
         detect_self_contradiction(kept, llm_kwargs)
         tag_recency(kept)
-        # ── Layer2 逐条验真（字幕作证据）──
-        verify_claims_web(kept, llm_kwargs, subtitle_lines)
         # ── Layer3 联网核查框架（无 key 诚实降级标"待联网核查"）──
         web_verify_claims(kept)
         # ── CE4 写缓存（必须在 Layer1~3 全部完成后！冻结含验真结论的最终主张集
