@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import core.truth_track as tt
-from core.claim_cache import load_claim_cache, save_claim_cache, cache_path
+from core.claim_cache import load_claim_cache, save_claim_cache, cache_path, compute_verify_sig
 
 SAMPLE_SUBS = [
     {"ts": "00:02", "start": 2.0, "end": 5.0, "text": "今天给大家讲一个新手怎么用酷家乐出图的方法"},
@@ -57,7 +57,7 @@ def test_cache_hit():
         "cross_modal_contradiction": False, "creator_id": "", "creator_rep_delta": 0.0,
         "web_status": "pending",
     }]
-    save_claim_cache(vid, cached)
+    save_claim_cache(vid, cached, verify_sig=compute_verify_sig())
     with mock.patch.object(tt, "call_llm_json", side_effect=RuntimeError("no key")), \
          mock.patch.object(tt, "verify_claims_web", _fake_verify_claims):
         res = tt._run_truth_track(_Inp(), subtitle_lines=SAMPLE_SUBS, clean_text="",

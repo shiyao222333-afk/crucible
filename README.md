@@ -118,8 +118,8 @@ flowchart LR
 
 ```
 albedo/
-├── app.py                    # Streamlit 主界面
-├── run.bat                   # 双击启动（自动装依赖 + 开 8501）
+├── run.bat                   # 双击启动（无头常驻监控，自动装依赖）
+├── watcher/                  # 无头监控入口（run.py，轮询中转目录产出精炼）
 ├── flows/
 │   └── refine.py             # 编排全链路（内容线+验真线+形式线）
 ├── core/                     # 炼真内核
@@ -159,7 +159,7 @@ albedo/
 | 技术 | 用途 | 授权 |
 |---|---|---|
 | Python 3.13+ | 主语言 | PSF License |
-| Streamlit | 交互界面 | Apache 2.0 |
+| 无头常驻（监控）| 精炼管线 | 无（纯 Python） |
 | DeepSeek (LLM) | 优点分析 / 结构化 / 抽主张 / 防瞎编 NLI | 商用需自阅条款 |
 | **mDeBERTa-XNLI** | Layer2 本地中文验真（确定性 NLI） | MIT |
 | faster-whisper | 上游转写（属 Nigredo） | MIT |
@@ -227,12 +227,13 @@ KB_LLM_MODEL=deepseek-chat          # 务必用非推理模型，避免截断重
 LAYER2_MODEL_DIR=E:/tmp/mdeberta_xnli
 
 # 4. 启动（双击 run.bat 亦可）
-run.bat            # 自动开 http://localhost:8501
+run.bat            # 无头常驻启动监控（无 Web 端口，.watcher.pid 单实例锁）
 
-# 5. 使用
-#   ① 粘贴一段文本，或导入 Nigredo 落盘的 .txt / 中转 .md
-#   ② 点「炼真」→ 出鉴定报告（含逐条验真 + 硬删审计区）
-#   ③ 导出 .md / .json → 进熔知（Citrinitas）入库
+# 5. 使用（无头常驻）
+#   炼真启动后自动轮询中转目录，无需手动操作：
+#   ① Nigredo 落盘的 .txt / 中转 .md 放进监控目录即自动精炼
+#   ② 鉴定报告（含逐条验真 + 硬删审计区）自动落盘 data/out/
+#   ③ 产出 .json 由熔知 ingest 接口自动入库（不直写库）
 ```
 
 ---

@@ -28,7 +28,8 @@ def _mk_claims():
 
 
 def _fake_extract(*a, **k):
-    return _mk_claims()
+    # 与 extract_claims_self_consistent 的 2 元组契约保持一致：(claims, consistency)
+    return _mk_claims(), 1.0
 
 
 def _fake_guard(claims, subs, llm_kwargs=None):

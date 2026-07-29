@@ -92,6 +92,29 @@ def _fuse_bpas(bpas: list) -> tuple:
     return current, total_conflict
 
 
+def ds_combine(bpas: list, lam: float = 0.9) -> tuple:
+    """D-S 融合 + 证据折扣(discounting) + Murphy 平均规则（决策 D3，T4）。
+
+    高冲突不再融出反直觉 100%（如两人都 99% 说脑瘤 → 融合显著 < 100%）。
+    - discounting：每条证据按可信度 lam 打折，剩余质量推给 uncertain；
+    - Murphy 平均规则：先取算术平均再归一，消解高冲突极端值（平均已弱化冲突）。
+    返回 (融合后 [m_true,m_false,m_uncertain], 冲突估计∈[0,1])。
+    """
+    bpas = [np.array(b, dtype=float) for b in bpas if b is not None]
+    if not bpas:
+        return np.array([0.0, 0.0, 1.0]), 0.0
+    discounted = []
+    for m in bpas:
+        md = np.array([lam * m[0], lam * m[1], lam * m[2] + (1.0 - lam)], dtype=float)
+        discounted.append(md)
+    avg = np.mean(discounted, axis=0)
+    s = avg.sum()
+    if s > 0:
+        avg = avg / s
+    conflict = float(abs(avg[0] - avg[1]))
+    return avg, conflict
+
+
 # ───────────────────────────────────────────────────────────────────────────
 # 单条断言：证据 → BPA → 融合判定
 # ───────────────────────────────────────────────────────────────────────────
@@ -191,7 +214,7 @@ def judge_document(claims: list, persuasion_polish: float = 0.0) -> DocumentVerd
         fused, _ = _fuse_bpas(sig)
         claim_bpas.append(fused)
 
-    doc_mass, total_conflict = _fuse_bpas(claim_bpas)
+    doc_mass, total_conflict = ds_combine(claim_bpas)
     belief_true, belief_false, uncertainty = float(doc_mass[0]), float(doc_mass[1]), float(doc_mass[2])
     margin = belief_true - belief_false
 

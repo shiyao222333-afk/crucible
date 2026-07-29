@@ -201,7 +201,7 @@ def extract_claims_self_consistent(
     """
     skels = [s for s in (skeleton or []) if isinstance(s, dict) and s.get("text")]
     if not skels:
-        return []
+        return [], 1.0  # 与下方 2 元组合同一契约；空骨架视为完全自洽
     llm_kwargs = llm_kwargs or {}
     rf = response_format if response_format is not None else RESPONSE_FORMAT
     n = max(1, n_samples)
@@ -742,37 +742,20 @@ def verify_claims_web(claims: list, llm_kwargs: dict = None, subtitle_lines: lis
     真实路径：对 check_worthy 且 scope=public 且 factuality=factual 的断言调 mDeBERTa-XNLI
     逐条 supported/contradicted（见 core/minicheck_verify.py）。
     subtitle_lines（视频字幕原文）作为证据语料 docs，避免用断言自身当证据导致自指误判。
-    权重缺失 / 未装 → 保守标 unverified，并**明确告警**（E 任务 #164：消除静默降级误判）。
+
+    用户铁律（模型没加载=部署 bug=报错）：verify_claims 在模型缺失/加载失败时抛 RuntimeError，
+    此处**不捕获静默降级**，让其上抛使精炼请求失败（fail-fast），避免产出与证据不符的
+    错误结论。旧实现的"权重缺失→标 unverified 继续跑"正是 L1/L4 漂移与误判根源，已废。
+    模型在但无目标主张可验（正常情况）返回 False，不告警、不降级 unverified。
     """
-    try:
-        from core.minicheck_verify import verify_claims, is_available, LOCAL_DIR
-        layer2_ran = verify_claims(claims, corpus=subtitle_lines)
-        if layer2_ran:
-            return
-        # 模型未实际跑：区分"无目标主张"（正常）与"权重缺失"（需告警）
-        if not is_available():
-            logger.warning(
-                "⚠️ Layer2 深度验真未启用：transformers/torch 不可用，仅 Layer1 不联网快筛；"
-                "结论为'未验真'默认值，非真实验真结论。"
-            )
-        elif not os.path.exists(LOCAL_DIR):
-            logger.warning(
-                "⚠️ Layer2 深度验真未启用：权重目录缺失 %s；所有公开事实主张标 unverified，"
-                "结论为'未验真'默认值，非真实验真结论。权重部署到该目录后即自动启用。",
-                LOCAL_DIR,
-            )
-        # 其余情况（模型在但无 targets 可验）属正常，不告警
-    except Exception as e:
-        logger.warning("⚠️ Layer2 深度验真异常降级 unverified：%s", e)
-    # 降级：保守标 unverified（已 contradicted 的保矛盾结论）
-    for c in (claims or []):
-        if c.get("accuracy") == "contradicted":
-            continue  # 自相矛盾已定论，不被 unverified 覆盖
-        c["accuracy"] = "unverified"
-        c["confidence"] = 0.0
-        c["epistemic_status"] = "unverified"
-        if not c.get("reasoning"):
-            c["reasoning"] = LAYER2_NOTE
+    from core.minicheck_verify import verify_claims
+    # 模型缺失/加载失败 → verify_claims 抛 RuntimeError → 直接上抛（fail-fast），
+    # 不在此吞成 warning 后继续跑 L1。精炼请求会失败并明确报错，符合"双路径同结果"铁律。
+    layer2_ran = verify_claims(claims, corpus=subtitle_lines)
+    if layer2_ran:
+        return
+    # 模型已就绪但无 check_worthy 的公开事实主张可验（如全为观点/个人主张）——正常情况，
+    # 无需降级标注、不写 unverified。
 
 
 # ───────────────────────────────────────────────────────────────────────────

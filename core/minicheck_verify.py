@@ -17,13 +17,16 @@ NLI 三分类映射：
   neutral(字幕无相关信息)   -> accuracy="unverified"（证据不足，保守不臆断）
 
 部署（本机一次）：权重下到 LAYER2_MODEL_DIR（默认 E:/tmp/mdeberta_xnli）。
-此模块用 try/except 守卫——模型未下载时 available=False，verify_claims 自动降级标 unverified。
-文件名暂沿用 minicheck_verify.py 以减少 import 改动；语义已切换，后续统一重命名为 layer2_verify.py。
+模型为**强制依赖**：watcher 启动期（warmup）必须加载成功，否则视为部署 bug 直接抛错终止
+（fail-fast），绝不静默降级跑 L1 出错误结论。文件名暂沿用 minicheck_verify.py 以减少 import
+改动；语义已切换，后续统一重命名为 layer2_verify.py。
 """
 from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from typing import Optional
 
 import torch
@@ -39,6 +42,15 @@ CACHE_DIR = os.environ.get("LAYER2_CACHE_DIR") or "E:/tmp/mdeberta_cache"
 _tokenizer = None
 _model = None
 
+# ── Layer2 验真模型：强制依赖 + 进程内只加载一次 ──
+# 用户铁律：模型没加载 = 部署 bug，必须**报错**而非静默降级 L1。
+# 故：启动期(warmup)一次性确定性加载（含有限重试消 GPU 初始化瞬时竞态），
+# 加载失败直接抛 RuntimeError（fail-fast），进程启动即终止，绝不跑出错误结论。
+# 成功则缓存 _model，进程内所有请求复用（确定性、同输入必同结果）。
+_load_lock = threading.Lock()
+MAX_LOAD_ATTEMPTS = 3          # 启动期有限重试，消 GPU 初始化瞬时竞态（不无限重试）
+_LOAD_RETRY_BACKOFF = 1.0      # 重试间隔（秒）
+
 
 def is_available() -> bool:
     """transformers/torch 是否可用（懒检测）。"""
@@ -46,66 +58,80 @@ def is_available() -> bool:
         import transformers  # noqa: F401
         return True
     except Exception as e:
-        logger.warning("transformers 未安装，Layer2 降级为 unverified：%s", e)
+        logger.warning("transformers 未安装 → Layer2 不可用，_load() 将抛 RuntimeError（部署 bug）：%s", e)
         return False
 
 
 def _load():
-    """懒加载 mDeBERTa-XNLI（只加载一次，local_files_only 不联网）。"""
-    global _tokenizer, _model
-    if _model is not None:
-        return _model
-    if not is_available():
-        return None
-    try:
-        _tokenizer = AutoTokenizer.from_pretrained(LOCAL_DIR, cache_dir=CACHE_DIR, local_files_only=True)
-        _model = AutoModelForSequenceClassification.from_pretrained(LOCAL_DIR, cache_dir=CACHE_DIR, local_files_only=True)
-        if torch.cuda.is_available():
-            _model = _model.cuda()
-        _model.eval()
-        logger.info("Layer2 mDeBERTa-XNLI 已加载（local=%s, gpu=%s）", LOCAL_DIR, torch.cuda.is_available())
-        return _model  # 关键：加载成功必须返回模型，否则调用方拿到 None → 验真永不生效（原始隐藏 bug）
-    except Exception as e:
-        logger.warning("Layer2 模型加载失败（权重未下全？）：%s", e)
-        # 关键修复（r1 首轮竞态根因之一）：失败保持 None，**不**缓存为 False。
-        # 旧实现缓存 False → `if _model is not None: return _model` 永久命中 → 首轮
-        # 预热/加载失败后所有请求永久降级且永不重试。改为 None 让下次调用自动重试（自愈）。
-        _model = None
-        _tokenizer = None
-        return None
+    """进程内一次性、确定性地加载 mDeBERTa-XNLI。
 
+    用户铁律（模型没加载=部署 bug=报错）：加载失败直接抛 RuntimeError(fail-fast)，
+    绝不再像旧实现那样"返回 None 让调用方静默降级 L1"，那会产出与证据不符的错误结论。
 
-def warmup() -> bool:
-    """启动期预热 mDeBERTa-XNLI（消首轮竞态降级）。
-
-    在炼真 watcher 进程启动、进入处理循环前调用一次，让首个精炼请求到来时
-    模型已就绪，避免「首轮触发懒加载 → 竞态降级」（即 r1 自检降级根因）。
-
-    设计原则（不引入 bug）：
-      - 失败仅 warning，**绝不抛异常**，调用方（watcher 启动）必须能继续运行。
-      - 返回 True/False 表示是否就绪；调用方据返回值决定要不要告警，但不阻塞。
-      - 内部 _load() 已保证加载失败时 _model 回 None（可自愈重试），不会永久降级。
+    含有限重试（消 GPU/驱动初始化瞬时竞态），全部失败才抛错。成功后缓存 _model，
+    后续调用直接复用——保证单进程内对相同输入必然同结果（双路径同结果铁律）。
     """
-    try:
-        model = _load()
-    except Exception as e:  # 任何意外都不应拖垮启动
-        logger.warning("Layer2 预热异常（首个请求将降级，后续自动重试）：%s", e)
-        return False
-    return model is not None
+    global _tokenizer, _model
+    with _load_lock:
+        if _model is not None:
+            return _model
+        if not is_available():
+            raise RuntimeError(
+                "Layer2 验真依赖 transformers/torch 不可用（未安装？），"
+                "无法加载本地验真模型 mDeBERTa-XNLI。这是部署 bug，请先安装依赖。"
+            )
+        last_err = None
+        for attempt in range(MAX_LOAD_ATTEMPTS):
+            try:
+                _tokenizer = AutoTokenizer.from_pretrained(LOCAL_DIR, cache_dir=CACHE_DIR, local_files_only=True)
+                _model = AutoModelForSequenceClassification.from_pretrained(LOCAL_DIR, cache_dir=CACHE_DIR, local_files_only=True)
+                if torch.cuda.is_available():
+                    _model = _model.cuda()
+                _model.eval()
+                break
+            except Exception as e:
+                last_err = e
+                logger.warning("Layer2 模型加载第 %d/%d 次失败：%s", attempt + 1, MAX_LOAD_ATTEMPTS, e)
+                if attempt + 1 < MAX_LOAD_ATTEMPTS:
+                    time.sleep(_LOAD_RETRY_BACKOFF)
+        else:
+            raise RuntimeError(
+                f"Layer2 本地验真模型加载失败 {MAX_LOAD_ATTEMPTS} 次（权重未就位？"
+                f"请检查 LAYER2_MODEL_DIR={LOCAL_DIR} 是否已部署模型权重）。"
+                f"这是部署 bug，watcher 启动即终止，绝不静默降级跑 L1。"
+            )
+        logger.info("Layer2 mDeBERTa-XNLI 已加载（local=%s, gpu=%s）", LOCAL_DIR, torch.cuda.is_available())
+        return _model
+
+
+def warmup() -> None:
+    """启动期加载 Layer2 验真模型（mDeBERTa-XNLI）。
+
+    在炼真 watcher 进程启动、进入处理循环前调用一次，做一次确定性加载
+    （含有限重试，消 GPU 初始化瞬时竞态）。
+
+    用户铁律（模型没加载=部署 bug=报错）：加载失败**直接抛 RuntimeError**，
+    不再像旧实现那样"返回 False 让 watcher 继续跑降级 L1"。调用方(watcher)
+    应捕获并终止进程（fail-fast），避免产出与证据不符的错误结论。
+
+    成功则模型已缓存，进程内所有精炼请求复用，保证相同输入同结果（双路径同结果）。
+    """
+    _load()   # 失败抛 RuntimeError，由 watcher 捕获后终止进程
 
 
 def nli_entail(premise: str, hypothesis: str) -> Optional[dict]:
     """单条 (premise, hypothesis) 蕴含判定。供 G2 钩子保真自检等复用，与 verify_claims 同模型同逻辑。
 
-    返回 {label, ent, con, neu}（概率四舍五入 4 位），或 None（模型不可用/推理失败→降级）。
+    返回 {label, ent, con, neu}（概率四舍五入 4 位），或 None（空输入/标签非标准/单条推理失败→降级）。
+    注意：模型缺失不再静默降级，而是抛 RuntimeError（fail-fast）。
     label ∈ {supported, contradicted, unverified}，语义与 verify_claims 完全一致：
       - supported    ：hypothesis 被 premise（字幕）蕴含/支撑
       - contradicted ：hypothesis 被 premise 反驳
       - unverified   ：premise 无相关信息（证据不足，保守不臆断）
     """
-    model = _load()
-    if model is None or not premise or not hypothesis:
+    if not premise or not hypothesis:
         return None
+    model = _load()   # 模型缺失抛 RuntimeError（fail-fast），不静默降级
     id2label = model.config.id2label
     labels = [id2label[i] for i in range(len(id2label))]
     try:
@@ -137,11 +163,9 @@ def verify_claims(claims: list, corpus: list = None, max_claims: int = 40) -> bo
     """对逐条断言就地写 accuracy / confidence / evidence_grade / epistemic_status / reasoning。
 
     与旧 MiniCheck 版接口完全一致：claims 为 ClaimVerification 列表（就地修改），
-    corpus 为字幕原文 list[str]。返回是否实际跑了模型（False=降级 unverified）。
+    corpus 为字幕原文 list[str]。返回是否实际跑了模型（False=无可验目标，属正常；模型缺失则抛 RuntimeError 而非静默降级）。
     """
-    model = _load()
-    if model is None:
-        return False
+    model = _load()   # 模型缺失抛 RuntimeError（fail-fast），不静默降级 L1
 
     targets = [
         c for c in (claims or [])

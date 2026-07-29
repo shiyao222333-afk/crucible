@@ -15,9 +15,13 @@ render_report(out, inp) -> str：从精炼结果渲染人读 Markdown 报告（�
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
+import os
 from datetime import datetime
 
 from core.assess import check_numeric_consistency
+from core.form_templates import template_for, downstreams_for
 
 import yaml  # 硬依赖（requirements 已含 pyyaml>=6.0）：frontmatter 用 yaml.safe_dump 保证合法（见 §5.3/§3.3）
 
@@ -215,14 +219,14 @@ def _render_verdict_card(out: dict) -> str:
     return "\n".join([
         "## 🧾 结论卡",
         "",
-        f"- **真实性结论**：{label_disp}" + (f"（判定置信 {score_txt}/100）" if score_txt else ""),
+        f"- **真实性结论**：{label_disp}" + (f"（判定置信 {score_txt}/100，证据链详解见正文）" if score_txt else ""),
         f"- **证据分级**：{grade}",
         f"- **深度验真（Layer2）**：{('已启用（L4 mDeBERTa-XNLI 本地字幕核验）' if raw_grade == 'L4' else '未启用（L1，仅不联网快筛——结论为「未验真」默认值，不代表真实或虚假）')}",
         f"- **入库状态**：{status}",
         # AF2：三轴用统一的 0-1 判定置信（来自验真融合），不再与 FPF 信任分混用"可信度"标签
-        f"- **三轴总览**：干货度 {content_axis} ｜ 判定置信 {self_conf:.2f} ｜ 结构表达完整度 {form_txt}",
-        # 信任分单独标注，明确"单源未联网深验·仅供参考"
-        f"- **入库信任分（FPF）**：{trust_txt}（单源未联网深验，仅供参考）",
+        f"- **三轴总览**：干货度 {content_axis} ｜ 判定置信 {self_conf:.2f}（证据链详解见正文） ｜ 结构表达完整度 {form_txt}",
+        # 用户决策 A：信任分 = 传给熔知的唯一可靠性字段；判定置信是其内部因子，详细证据链见正文
+        f"- **入库信任分 trust_score（传给熔知的唯一可靠性字段 · 0-5）**：{trust} / 5（单源未联网深验，仅供参考）",
         f"- **结构表达完整度（形式线）**：{form_txt}（衡量结构完整度：钩子强度+段数+人设清晰度+节奏数据；与「说服包装强度」是两个独立维度——后者衡量修辞/权威包装密度，二者回答不同问题，数值不同属正常）",
         f"- **变现标注**：{mon_txt}",
         "",
@@ -230,72 +234,100 @@ def _render_verdict_card(out: dict) -> str:
 
 
 def _render_trust_formula(o: dict) -> str:
-    """信任分透明溯源章节：写明 trust_score 真实公式 + 本篇各输入数值。
+    """信任分透明溯源章节（v0.5.0）：逐分量展示 breakdown + 铁律说明。
 
-    设计（用户决策 B）：trust_score 是传给熔知的唯一可靠性字段；
-    ①抽取稳定性 / ②判定置信 / ③内容自洽度 三类置信仅在此展示，不写入字段。
+    边界（用户决策）：trust_score 是传给熔知的唯一可靠性字段；
+    breakdown 仅在此展示 + Python 对象，绝不进熔知契约。
     """
     v = o.get("verdict") or {}
-    tt = o.get("truth_track") or {}
-    truth = (o.get("quality") or {}).get("truthfulness") or {}
+    bd = v.get("breakdown") or {}
     ft = o.get("form_track") or {}
     claims = o.get("claim_verifications") or []
 
-    # ② 判定置信（judge 融合判定分 ÷ 100）
-    score = truth.get("score")
-    self_conf = (score / 100.0) if isinstance(score, (int, float)) and score else 0.0
-    # ① 抽取稳定性（通过门槛主张数 ÷ 总候选主张数）
-    sc = tt.get("self_consistency")
-    sc_txt = f"{sc:.3f}" if isinstance(sc, (int, float)) else "—"
-    # ③ 内容自洽度（无矛盾=1.0；有矛盾按占比下调）
-    contradictions = tt.get("contradictions") or []
-    n_cx = len(contradictions)
-    n_claims = tt.get("n_claims") or len(claims)
-    content_sc = 1.0 if n_cx <= 0 else round(max(0.0, 1.0 - n_cx / max(1, n_claims)), 3)
-    # 信任分输入
-    label = _truth_label_cn(truth.get("label"))
-    grade = _grade_cn(truth.get("evidence_grade"))
     n_contra = sum(1 for c in claims if c.get("accuracy") == "contradicted")
     n_red = sum(1 for c in claims if c.get("red_flags"))
+    n_ungrounded = sum(1 for c in claims if _str(c.get("faithfulness")) != "grounded")
     polish = ft.get("persuasion_polish")
     polish_txt = f"{polish:.2f}" if isinstance(polish, (int, float)) else "—"
     trust = v.get("trust_score")
+    source_quality = v.get("source_quality")
+
+    def row(name, val, direction, desc):
+        return f"| {name} | {val} | {direction} | {desc} |"
 
     lines = [
-        "## 🔢 信任分计算（透明溯源）",
+        "## 🔢 信任分计算（透明溯源 · v0.5.0）",
         "",
         "> **信任分（trust_score，0-5）是传给知识库（熔知）的唯一可靠性字段。**",
-        "> 下面三类「置信」仅供你阅读参考，**不写入字段**：",
+        "> 下方每个分量单独可见；标注「只降不升」的指标（①③④）**绝不**抬升信任。",
         "",
-        f"- **① 抽取稳定性**（炼真内部手艺，不传字段）：{sc_txt} ＝ 通过门槛的主张数 ÷ 总候选主张数",
-        f"- **② 判定置信**（验真判断的把握，不传字段）：{self_conf:.2f} ＝ judge 融合判定分 ÷ 100",
-        f"- **③ 内容自洽度**（视频内是否自相矛盾，不传字段）：{content_sc:.2f} ＝ 无矛盾=1.0；{n_cx} 对矛盾按占比下调",
+        "| 分量 | 本篇值 | 方向 | 说明 |",
+        "|------|--------|------|------|",
+        row("belief_core 证据支持（=判定置信）", bd.get("belief_core", "—"), "抬升", "D-S 融合×折扣；逐条详解见正文「判定置信·证据链」"),
+        row("coverage_w 加权覆盖率", bd.get("coverage_w", "—"), "抬升", "按重要性加权的被支持比例"),
+        row("source_quality 来源质量", source_quality if source_quality is not None else "—", "抬升", "炼真自算(creator_rep_delta+evidence_grade+grounding)；不读熔知"),
+        row("verify_bonus 验证加成", bd.get("verify_bonus", "—"), "抬升*", "仅自有web_status/内部一致；库内跨源属熔知不进"),
+        row("evidence_adj 证据强度", bd.get("evidence_adj", "—"), "抬/降", "L4已证真+ / L1已证真−"),
+        row("contra_pen 矛盾/话术", bd.get("contra_pen", "—"), "压低", f"矛盾{n_contra}对+话术{n_red}条占比"),
+        row("faith_pen 源忠实", bd.get("faith_pen", "—"), "压低", f"未锚定字幕{n_ungrounded}条(=海曜③语义契合度)"),
+        row("platform_weak B站弱先验", bd.get("platform_weak", "—"), "微", "完播率/赞率极小权重护栏"),
+        row("uncertainty 不确定性", bd.get("uncertainty", "—"), "仅降上限", "来自抽取稳定self_consist，只降不升"),
+        row("polish_pen 高包装下压", bd.get("polish_pen", "—"), "压低", f"高包装{polish_txt}未验→下压"),
         "",
-        "### 信任分公式（compute_verdict，§2.6）",
+        f"**raw（加权汇总，clamp[0,1]）**：{bd.get('raw', '—')}",
+        f"**最终信任分 trust_score**：{trust} / 5",
         "",
-        "```",
-        "基础档（来自真实性判定）：",
-        "  判定=假 或 检出矛盾 → 0.5（rejected）",
-        "  判定=存疑          → 2.5（unverified）",
-        "  判定=真            → 3.5（substantiated）",
-        "证据强度微调：",
-        "  L4 单源本地自洽 且 substantiated → +1.0（封顶 5.0）",
-        "  L1 且 substantiated          → −0.5（地板 3.0）",
-        "话术下压：检出绝对化话术 且 非 rejected → −0.5（地板 0.2）",
-        "G1 反向桥：说服包装≥0.7 且 非已证实 → ×0.85（地板 0.2）",
-        "最终信任分 = 叠加后四舍五入 1 位",
-        "```",
-        "",
-        "### 本篇数值",
-        "",
-        f"- 真实性结论：{label}",
-        f"- 证据分级：{grade}",
-        f"- 检出矛盾对：{n_cx} 对（计入 ③，并触发基础档=0.5）",
-        f"- 检出绝对化话术：{n_red} 条（触发话术下压 −0.5）",
-        f"- 说服包装强度(G1)：{polish_txt}",
-        f"- **最终信任分：{trust} / 5**",
+        "> ⚠️ **铁律**：指标①抽取稳定(self_consist) 与 ③源忠实(faith_pen) 只能压低信任上限、升不确定性，**绝不抬升信任**；",
+        "> 只有 指标④验证加成(verify_bonus，仅自有 web_status) 与 belief_core(证据支持) 有权抬分。",
         "",
     ]
+    return "\n".join(lines)
+
+
+def _render_stability_selfcheck(o: dict, i: dict) -> str:
+    """稳定性自检（T10）：对比本次 vs 上次跑的「主张条数 / 摘要指纹(sha)」，治「标签稳≠系统稳」。"""
+    inp = i if i else o.get("input_ref") or {}
+    vid = _str(inp.get("video_id")) if isinstance(inp, dict) else _str(getattr(inp, "video_id", ""))
+    claims = o.get("claim_verifications") or []
+    n_now = len(claims)
+    summary = o.get("summary") or {}
+    summary_text = _str(summary.get("gist")) + " " + " ".join(_list(summary.get("bullets")))
+    sha_now = hashlib.sha1(summary_text.encode("utf-8")).hexdigest()[:12] if summary_text else "—"
+
+    lines = ["## 🔁 稳定性自检（治伪稳定）", ""]
+    if not vid:
+        lines.append("_无 video_id，无法对比上轮快照（需 Nigredo bvid）。_")
+        return "\n".join(lines)
+    prev_path = os.path.join("data", "out", f"{vid}.json")
+    if not os.path.exists(prev_path):
+        lines.append(f"- 本轮首次处理（{vid}），无上轮快照可比对。")
+        lines.append(f"- 本轮主张条数：**{n_now}**；摘要指纹(sha)：`{sha_now}`")
+        return "\n".join(lines)
+    try:
+        with open(prev_path, "r", encoding="utf-8") as f:
+            prev = json.load(f)
+    except Exception:
+        lines.append("_上轮快照读取失败，跳过对比。_")
+        return "\n".join(lines)
+    p_claims = (prev.get("claim_verifications") or [])
+    p_n = len(p_claims)
+    p_summary = prev.get("summary") or {}
+    p_text = _str(p_summary.get("gist")) + " " + " ".join(_list(p_summary.get("bullets")))
+    sha_prev = hashlib.sha1(p_text.encode("utf-8")).hexdigest()[:12] if p_text else "—"
+
+    n_same = (p_n == n_now)
+    sha_same = (sha_prev == sha_now)
+    if n_now == 0:
+        verdict_txt = "⚠️ 本轮未抽到主张（上游抽空）→ 上游确定性模块 trivially 稳 = 伪稳定，请勿当真。"
+    elif n_same and sha_same:
+        verdict_txt = "✅ 真稳：主张条数与摘要均与上轮一致。"
+    elif not n_same and sha_same:
+        verdict_txt = "🟡 仅标签稳：摘要同但主张条数变（翻抽/缓存差异），分数可能随条数浮动。"
+    else:
+        verdict_txt = "🔴 翻车：摘要内容随轮变化（LLM 自由生成不稳定），分数参考需谨慎。"
+    lines.append(f"- 主张条数：上轮 **{p_n}** → 本轮 **{n_now}** {'✅' if n_same else '🔁'}")
+    lines.append(f"- 摘要指纹：上轮 `{sha_prev}` → 本轮 `{sha_now}` {'✅' if sha_same else '🔁'}")
+    lines.append(f"- 判定：**{verdict_txt}**")
     return "\n".join(lines)
 
 
@@ -779,8 +811,10 @@ def _render_truth_track(o: dict) -> str:
             notes.append("🌫️ 强模糊语（低承诺，可赖账）")
         elif hl == 1:
             notes.append("～ 弱保留语")
-        if _str(c.get("accuracy")) == "unverified":
-            notes.append("❓ 未联网深验（默认未验证，非假）")
+        if _str(c.get("accuracy")) == "supported":
+            notes.append("✅ 已核验支持（mDeBERTa 本地字幕核验命中）")
+        elif _str(c.get("accuracy")) == "unverified":
+            notes.append("❓ 本地字幕核验未命中（默认未验证，非假）")
         if notes:
             lines.append("  - " + "；".join(notes))
 
@@ -814,6 +848,63 @@ def _render_truth_track(o: dict) -> str:
             if _r:
                 lines.append(f"  - 原因：{_r}")
     lines.append("")
+    chain = _render_judgment_chain(o)
+    if chain:
+        lines.append(chain)
+    return "\n".join(lines)
+
+
+def _render_judgment_chain(o: dict) -> str:
+    """判定置信·证据链（D-S 融合详解）：逐条主张→BPA→D-S 融合→判定置信（置底）。
+
+    判定置信 = belief_true（主张被证据支持的比例），是「信任分(0-5)」的 belief_core 因子
+    （权重 0.30）。按用户决策 A：判定置信的详细计算数据与方法在正文体现，
+    且置于其全部计算依据（逐条主张核验结果）之后。
+    """
+    from core.judgment import _claim_signals, _strip_supported, _fuse_bpas, ds_combine
+    claims = o.get("claim_verifications") or []
+    if not claims:
+        return ""
+    layer2 = any(_str(c.get("accuracy")) == "supported" for c in claims)
+
+    rows = []
+    bpas = []
+    for c in claims:
+        q = _str(c.get("quote")) or _str(c.get("claim_id")) or "—"
+        acc = _str(c.get("accuracy")) or "(观点/未验)"
+        sig = _claim_signals(c) if layer2 else _strip_supported(_claim_signals(c))
+        fused, _ = _fuse_bpas(sig)
+        m = [round(float(x), 3) for x in fused]
+        bpas.append(fused)
+        rows.append((q[:30], acc, m))
+    doc_mass, _ = ds_combine(bpas)
+    bt = round(float(doc_mass[0]), 4)
+    bf = round(float(doc_mass[1]), 4)
+    bu = round(float(doc_mass[2]), 4)
+
+    lines = [
+        "### 🔬 判定置信·证据链（D-S 融合详解）",
+        "",
+        "> **判定置信 = belief_true（主张被证据支持的比例）**，是「信任分(0-5)」的 belief_core 因子（权重 0.30）。",
+        "> 下方按「逐条主张 → 单条 BPA → D-S 融合」展示完整计算，结论置底（位于全部计算依据之后）。",
+        "",
+        "**逐条主张证据质量（BPA = [支持 m_true, 反驳 m_false, 不确定 m_uncertain]）：**",
+        "",
+        "| 主张(截断) | 核验结果 | 单条 BPA |",
+        "|------|------|------|",
+    ]
+    for q, acc, m in rows:
+        lines.append(f"| {q} | {acc} | [{m[0]}, {m[1]}, {m[2]}] |")
+    lines += [
+        "",
+        "**D-S 证据融合（折扣因子 λ=0.9 discounting + Murphy 平均规则，消除高冲突反直觉）：**",
+        f"- 文档级 mass = [m_true, m_false, m_uncertain] = `[{bt}, {bf}, {bu}]`",
+        f"- **判定置信 = belief_true = {bt}** → 本篇 {int(round(bt * 100))}/100",
+        "",
+        "> 说明：unverified 主张的贡献全部进入 uncertain（不支撑也不反驳）；未被证据支持时判定置信低。",
+        "> 这是「证据支持度」而非「过程质量」——后者由信任分中的 coverage_w / source_quality 等因子体现。",
+        "",
+    ]
     return "\n".join(lines)
 
 
@@ -850,7 +941,7 @@ def _render_form_track(o: dict) -> str:
     """
     ft = o.get("form_track") or {}
     if not ft:
-        return "\n".join(["## 🎬 形式分析（怎么讲的）", "", _DEG, ""])
+        return "\n".join(["## 🎬 形式分析（题材结构模板）", "", _DEG, ""])
     # AD3：钩子/叙事段若被形式保真自检(form_faithfulness)标 ungrounded，
     # 渲染时打 ⚠️，不伪装成权威原句/真实时间戳。
     _faith = ft.get("form_faithfulness") or {}
@@ -858,7 +949,11 @@ def _render_form_track(o: dict) -> str:
     _ug_hook = {_str(u.get("text")) for u in _ug if u.get("what") == "hook_text"}
     _ug_seg_ts = {_str(u.get("text")) for u in _ug if u.get("what") == "segment_ts"}
 
-    lines = ["## 🎬 形式分析（怎么讲的 · Track B）", ""]
+    tpl_name = template_for(_str(o.get("content_type")))
+    ds_list = downstreams_for(tpl_name)
+    lines = [f"## 🎬 形式分析（题材结构模板：{tpl_name}）", ""]
+    lines.append(f"> 形式分析轴 = 按题材套用的「结构分析模板」，服务 {len(ds_list)} 个下游：{', '.join(ds_list)}（验真只是其一）。")
+    lines.append("")
 
     # ── 顶段：可复用产出（指纹 + 成品骨架），用户可立即拿来用 ──
     # 格式签名（分析①+②）：可比较/可聚类的通用词指纹，拆「通用形式」+「平台信号」
@@ -1263,6 +1358,10 @@ def build_ingestion_frontmatter(out) -> dict:
     ts = verdict.get("trust_score")
     if isinstance(ts, (int, float)):
         fm["trust_score"] = float(ts)
+    # T15：source_quality（B/3 类：炼真提炼·无炼真时熔知以 SOURCE_CONFIDENCE 兜底）
+    sq = verdict.get("source_quality")
+    if isinstance(sq, (int, float)):
+        fm["source_quality"] = float(sq)
 
     # 提炼结果：auto_summary（gist，含防御性回退）
     summary = o.get("summary") or {}
@@ -1443,11 +1542,14 @@ def render_report(out, inp=None) -> str:
         # 内容线（字幕输入）：按内容类型渲染，带关键原话兜底 / 高光块 / 保真标注
         sections = [
             _render_verdict_card(o),
-            _render_trust_formula(o),
-            _render_truth_track(o),
-            _render_form_track(o),
             _render_content_summary(o),
             _render_content_extract(o),
+            _render_merits(o),
+            _render_structure(o),
+            _render_truth_track(o),
+            _render_form_track(o),
+            _render_trust_formula(o),
+            _render_stability_selfcheck(o, i),
             _render_key_sentences(o),
             _render_highlight_blocks(o),
             _render_provenance(o, i),
@@ -1459,12 +1561,13 @@ def render_report(out, inp=None) -> str:
         # 旧通用路径（非字幕输入）
         sections = [
             _render_verdict_card(o),
-            _render_trust_formula(o),
-            _render_truth_track(o),
-            _render_form_track(o),
             _render_summary(o),
             _render_merits(o),
             _render_structure(o),
+            _render_truth_track(o),
+            _render_form_track(o),
+            _render_trust_formula(o),
+            _render_stability_selfcheck(o, i),
             _render_provenance(o, i),
             _render_comments(o, i),
             _render_engagement(o, i),

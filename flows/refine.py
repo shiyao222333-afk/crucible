@@ -245,6 +245,16 @@ def refine(
         claim_verifications,
         truthfulness,
         ft.get("persuasion_polish", 0.0),
+        ctx={
+            # T6：抽取稳定性从 truth_track 接入公式（→ 不确定性，治伪稳定）
+            "self_consistency": truth_track.get("self_consistency", 1.0),
+            "doc_grade": truthfulness.evidence_grade,
+            # T7：B站弱先验信号（馏析已采 frontmatter，极小权重护栏）
+            "platform": {
+                "completion_rate": (inp.play_analysis or {}).get("completion_rate"),
+                "like_rate": ((inp.signals or {}).get("engagement") or {}).get("like_rate"),
+            },
+        },
     )
 
     # ── A3 溯源（纯函数，缺字段留空不抛）──

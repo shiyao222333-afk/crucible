@@ -155,17 +155,16 @@ def main() -> None:
     _claim_lock()
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
-    # 启动期预热 Layer2 验真模型（mDeBERTa-XNLI）：消除首轮精炼请求的加载竞态降级
-    # （r1 自检降级根因——模型「第一次用到才加载」，首轮太早触发未就绪）。
-    # graceful：失败仅告警、**绝不阻塞 watcher 启动**，首轮降级后后续请求仍会自动重试加载。
+    # 启动期加载 Layer2 验真模型（mDeBERTa-XNLI）：做一次确定性加载。
+    # 用户铁律（模型没加载=部署 bug=报错）：warmup() 加载失败直接抛 RuntimeError，
+    # 此处捕获后**终止 watcher 进程**（fail-fast），绝不静默降级跑 L1 出错误结论。
     try:
         from core import minicheck_verify
-        if minicheck_verify.warmup():
-            logger.info("Layer2 mDeBERTa-XNLI 启动预热完成（首轮精炼不再竞态降级）")
-        else:
-            logger.warning("Layer2 预热未就绪（权重缺失？）：首个精炼请求将降级，后续自动重试加载")
+        minicheck_verify.warmup()  # 失败抛 RuntimeError
+        logger.info("Layer2 mDeBERTa-XNLI 启动加载完成，验真路径确定性就绪（同输入必同结果）")
     except Exception as e:
-        logger.warning(f"Layer2 预热调用异常（不影响 watcher 继续运行）：{e}")
+        logger.error("Layer2 验真模型加载失败，watcher 终止（部署 bug，请先部署模型权重）：%s", e)
+        raise SystemExit(1)
     # 空闲自动退出（默认关闭；设 ALBEDO_WATCHER_IDLE_EXIT_MINUTES>0 开启，单位分钟）
     idle_minutes = float(os.getenv("ALBEDO_WATCHER_IDLE_EXIT_MINUTES", "0") or "0")
     if idle_minutes > 0:

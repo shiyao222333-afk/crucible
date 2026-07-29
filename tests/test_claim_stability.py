@@ -69,7 +69,7 @@ def test_ce1_ce2_self_consistent(sk):
     responses = _mock_claims_responses()
     # 取 5 条骨架 → 每样本 1 页 → 3 次抽样正好对应 3 个 mock 响应（无多余调用）
     with mock.patch.object(tt, "call_llm_json", side_effect=responses):
-        claims = tt.extract_claims_self_consistent(sk[:5], "测试视频", {}, n_samples=3)
+        claims, _ = tt.extract_claims_self_consistent(sk[:5], "测试视频", {}, n_samples=3)
     quotes = [c["quote"] for c in claims]
     assert len(claims) == 3, f"组合频率门槛并集后应得 3 条，实际 {len(claims)}: {quotes}"
     assert "渲染的时候一定要把灯光打足" in quotes, "第2次抽到的 extra（豁免：factual/public/check_worthy）应保留"
@@ -97,7 +97,7 @@ def test_ce1_ce2_frequency_threshold():
     ]
     responses = [{"claims": base}, {"claims": base + noise + exempt_once}, {"claims": base}]
     with mock.patch.object(tt, "call_llm_json", side_effect=responses):
-        claims = tt.extract_claims_self_consistent(SAMPLE_SUBS[:5], "测试视频", {}, n_samples=3)
+        claims, _ = tt.extract_claims_self_consistent(SAMPLE_SUBS[:5], "测试视频", {}, n_samples=3)
     quotes = [c["quote"] for c in claims]
     assert "很多人说零基础月入十万其实都是骗人的" in quotes, "稳定主张(3/3)必留"
     assert "正版软件请到官网下载" in quotes, "豁免主张(仅1次)也应保留"
