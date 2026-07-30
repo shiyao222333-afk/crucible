@@ -10,10 +10,12 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -32,8 +34,13 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 PID_FILE = PROJECT_ROOT / ".watcher.pid"
+# 角色标识：写入锁文件，供总管用「角色 + 心跳」识别本服务实例（根治 PID 复用误判）
+ROLE = "albedo"
+HB_INTERVAL = 5.0      # 心跳线程刷新间隔（秒）
+HB_TIMEOUT = 60.0      # _claim_lock 判定「锁有效」的心跳新鲜阈值（秒）
 
 _stop = False
+_hb_stop = threading.Event()
 
 
 def _handle_signal(signum, frame):
@@ -42,11 +49,40 @@ def _handle_signal(signum, frame):
     _stop = True
 
 
-def _read_pid() -> int | None:
+def _read_lock():
     try:
-        return int(PID_FILE.read_text(encoding="utf-8").strip())
+        with open(PID_FILE, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+        if not raw:
+            return None
+        try:
+            d = json.loads(raw)
+            if isinstance(d, dict) and "pid" in d:
+                d.setdefault("role", None)
+                d.setdefault("hb", 0.0)
+                return d
+        except Exception:
+            # 兼容旧格式（纯整数 PID）
+            return {"pid": int(raw), "role": None, "hb": 0.0}
     except Exception:
         return None
+    return None
+
+
+def _write_lock() -> None:
+    try:
+        PID_FILE.write_text(
+            json.dumps({"pid": os.getpid(), "role": ROLE, "hb": time.time()}),
+            encoding="utf-8",
+        )
+    except Exception as e:
+        logger.warning(f"写 PID 文件失败：{e}")
+
+
+def _hb_loop() -> None:
+    while not _hb_stop.is_set():
+        _write_lock()
+        _hb_stop.wait(HB_INTERVAL)
 
 
 def _is_alive(pid: int) -> bool:
@@ -109,28 +145,38 @@ def _kill_tree(pid: int) -> None:
 
 
 def _claim_lock() -> None:
-    """单例：启动前强杀 .watcher.pid 登记的旧实例（taskkill 可靠杀整棵树）。
+    """单例：启动前接管 .watcher.pid 登记的旧实例。
 
-    旧实现用 os.kill(pid, signal.SIGKILL)，但 Windows 上 signal.SIGKILL 不存在 →
-    异常被吞 → 旧实例永远杀不掉 → 多次启动后监控进程堆积（实测 16 个）。
-    改为 taskkill /F /T 强杀整棵树，保证同时只有 1 个监控在跑（顺序启动不会竞态）。
+    用「角色 + 心跳」判定锁是否有效（不再只认裸 PID，根治 PID 复用 / SIGKILL 孤儿锁）：
+      - 锁角色匹配 albedo 且 PID 存活 且 心跳新鲜 → 确系旧实例在跑 → taskkill 强杀整棵树后接管。
+      - 锁角色不符（外来进程复用 PID 占用锁文件）→ 仅删锁，绝不误杀外来进程。
+      - PID 已死 / 心跳超时 → 孤儿锁 → 直接删锁。
     """
-    old = _read_pid()
-    if old and old != os.getpid() and _is_alive(old):
-        logger.info(f"发现旧实例 PID={old}，强制关闭…")
-        _kill_tree(old)
-        time.sleep(1)
-        if _is_alive(old):
-            logger.warning(f"旧实例 PID={old} 仍未退出，可能存在权限问题")
+    info = _read_lock()
+    if info:
+        pid = info.get("pid")
+        if pid and pid != os.getpid() and _is_alive(pid):
+            if info.get("role") == ROLE and (time.time() - info.get("hb", 0)) < HB_TIMEOUT:
+                logger.info(f"发现旧实例 PID={pid}，强制关闭…")
+                _kill_tree(pid)
+                time.sleep(1)
+                if _is_alive(pid):
+                    logger.warning(f"旧实例 PID={pid} 仍未退出，可能存在权限问题")
+            elif info.get("role") != ROLE:
+                logger.warning(f"锁 PID={pid} 角色不符({info.get('role')})，疑似外来进程复用 PID → 仅删锁不杀")
     try:
-        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+        PID_FILE.write_text(
+            json.dumps({"pid": os.getpid(), "role": ROLE, "hb": time.time()}),
+            encoding="utf-8",
+        )
     except Exception as e:
         logger.warning(f"写 PID 文件失败：{e}")
 
 
 def _release_lock() -> None:
     try:
-        if _read_pid() == os.getpid():
+        info = _read_lock()
+        if info and info.get("pid") == os.getpid() and info.get("role") == ROLE:
             PID_FILE.unlink()
     except Exception:
         pass
@@ -153,6 +199,8 @@ def scan_once() -> int:
 
 def main() -> None:
     _claim_lock()
+    _hb_stop.clear()
+    threading.Thread(target=_hb_loop, daemon=True).start()
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
     # 启动期加载 Layer2 验真模型（mDeBERTa-XNLI）：做一次确定性加载。
@@ -193,6 +241,7 @@ def main() -> None:
                     break
                 time.sleep(0.1)
     finally:
+        _hb_stop.set()
         _release_lock()
         logger.info("炼真监控已停止。")
 
