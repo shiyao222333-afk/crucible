@@ -16,6 +16,8 @@
 > 内容线冻结（治轮间漂移）+ 验真健壮性增强 + 硬删留痕审计 + 馏析→炼真桥 + 去重修复。3× 鲁棒性测试在「带 torch 正确环境 + Layer2 启用」下验证：truth_label=true×3、status=accepted×3、trust=0.51×3，RESULT CHECK。
 
 ### Added
+- **热度/互动数据透传熔知（v1.20.0 落地，2026-08-03）** `core/report.build_ingestion_frontmatter`：frontmatter 新增 `engagement` 键（单一 dict 字段承载播放/点赞/投币/收藏/分享/评论/弹幕计数 + 三率 + danmaku_total_before，共 11 项），经熔知 `_CONTRACT_KEYS` 注册强制覆盖进 payload。键名以 Nigredo 实际字段为准（`view_count` 而非方案文档的 `play_count`）。仅非空写，旧文件/无互动数据不写键（向后兼容）。
+- **采集工程信息章节（2026-08-03 用户拍板）** `watcher/parser._parse_ingest_meta` + `core/report._render_ingest_meta`：解析弹幕清洗统计（去重后/去重掉/滤垃圾）+ 评论统计（排序/纳入/置顶）+ 抓取时间（fetched_at）进 `signals["ingest_meta"]`，报告正文末尾新增「📋 采集工程信息（溯源 · 非内容热度）」章节渲染（含 subtitle_source 字幕引擎）。**只渲染正文、不进熔知 payload**（工程信息非内容热度）。两条渲染路径（内容线/通用）均插入。
 - **内容线冻结进缓存（B 任务·#161）** `core/claim_cache.py` + `flows/refine.py` + `core/truth_track._run_truth_track`：`save_claim_cache` 现同时冻 `content_track`（摘要/关键原话/按类型萃取/高光块/保真），缓存命中时跳过 `_run_content_track` → 根治干货度/摘要/关键原话轮间漂移。
 - **馏析→炼真 Whisper 桥** `scripts/_nigredo_transcribe_bridge.py`：只调 Nigredo 已发布函数、只写 Albedo 的 `data/out/`，守跨项目边界铁律（不改兄弟项目代码/目录）。
 - **硬删留痕审计（F 任务）** `core/truth_track`：硬删过滤器改「隔离不销毁」，每条被删主张进 `dropped_audit=[{quote,ts,stage,reason}]`，经 aggregate→claim_cache→`core/report`「🔍 被过滤主张（审计）」全链路贯通；新增 `tests/test_dropped_audit.py` 单测 + `docs/FILTER-AUDIT-2026-07-17.md` 交付文档。

@@ -459,6 +459,26 @@ def _render_structure(out: dict) -> str:
     return "\n".join(lines)
 
 
+def _has_structure_content(o: dict) -> bool:
+    """内容线视频只在 sop/outline 确有内容时才渲染旧「结构化提炼」章节。
+
+    内容线把结构化按题材融入「内容萃取」章节；仅 tutorial/narrative 会真实填 sop/outline，
+    其它类型（tool_review/opinion/knowledge 等）恒为空，渲染会显示误导性的
+    "（该维度未能生成）"。本函数复用 _render_structure 的空判定口径。
+    """
+    sop = o.get("sop") or {}
+    if any([
+        _str(sop.get("purpose")),
+        _list(sop.get("preconditions")),
+        sop.get("steps"),
+        _list(sop.get("warnings")),
+        _list(sop.get("completion_checklist")),
+    ]):
+        return True
+    outline = o.get("outline") or {}
+    return bool(_str(outline.get("overview")) or (outline.get("sections") or []))
+
+
 def _render_provenance(out: dict, inp: dict) -> str:
     """溯源：provenance 优先，缺字段回退 inp。整块空才降级。"""
     prov = out.get("provenance") or {}
@@ -599,6 +619,12 @@ def _render_content_extract(o: dict) -> str:
             items = [x for x in items if x]
             if items:
                 lines += [f"**{title}：**"] + items + [""]
+        mc = _str(ce.get("migration_cost"))
+        if mc:
+            lines += [f"**迁移成本**：{mc}", ""]
+        dfn = _str(ce.get("differentiation"))
+        if dfn:
+            lines += [f"**差异化亮点**：{dfn}", ""]
         # AC5 锚定闸门结果：被剔除的编造步骤
         gate = ce.get("_gate") or {}
         if gate.get("dropped"):
@@ -618,6 +644,12 @@ def _render_content_extract(o: dict) -> str:
         bf = _str(ce.get("best_for"))
         if bf:
             lines += [f"**适合**：{bf}", ""]
+        mc = _str(ce.get("migration_cost"))
+        if mc:
+            lines += [f"**迁移成本**：{mc}", ""]
+        dfn = _str(ce.get("differentiation"))
+        if dfn:
+            lines += [f"**差异化亮点**：{dfn}", ""]
         return "\n".join(lines)
 
     if ct == "opinion":
@@ -652,6 +684,9 @@ def _render_content_extract(o: dict) -> str:
         ex = [x for x in ex if x]
         if ex:
             lines += ["**例子：**"] + ex + [""]
+        dfn = _str(ce.get("differentiation"))
+        if dfn:
+            lines += [f"**差异化亮点**：{dfn}", ""]
         return "\n".join(lines)
 
     if ct == "entertainment":
@@ -1400,6 +1435,16 @@ def build_ingestion_frontmatter(out) -> dict:
     if inp_pub:
         fm["publish_date"] = str(inp_pub)
 
+    # v1.20.0 热度/互动数据（用户拍板 2026-07-21 需要 + 2026-08-03 落地）：单一 payload
+    # 字段 engagement（dict）承载多指标，指标集随 content_type 变（B站=播放/点赞/投币/收藏/
+    # 分享/评论/弹幕计数+率）。数据流：Nigredo 已采集 → parser._parse_engagement 读进
+    # input_ref.signals["engagement"] → 此处原样透传 frontmatter → 熔知 hooks 注册
+    # _CONTRACT_KEYS["engagement"] 强制覆盖 payload。仅非空写，旧文件/无互动数据不写键。
+    inp_sig = inp.get("signals") if isinstance(inp, dict) else getattr(inp, "signals", None)
+    eng = (inp_sig or {}).get("engagement") or {}
+    if eng:
+        fm["engagement"] = dict(eng)
+
     # 验真：ext_text1 验真方法（审计）
     # 注：ext_num1（①抽取稳定性）已不再作为字段传递（用户决策 B），仅在报告正文
     #     「信任分计算」章节展示；tt 仍供下方 is_personal / temporal_nature 使用。
@@ -1517,6 +1562,54 @@ def _render_engagement(o: dict, i: dict) -> str:
     return "\n".join(lines)
 
 
+def _render_ingest_meta(o: dict, i: dict) -> str:
+    """采集工程信息章节（用户拍板 2026-08-03）：弹幕清洗统计 + 评论统计 + 抓取时间。
+    这些是「采集过程收据」（抓了多少/怎么抓的/多干净/几点抓的），非内容热度，
+    只渲染进正文末尾供溯源，不传熔知 payload（热度走 engagement 字段）。
+    """
+    inp = i if i else o.get("input_ref") or {}
+    signals = inp.get("signals") or {}
+    meta = signals.get("ingest_meta") or {}
+    src = getattr(inp, "subtitle_source", "") if not isinstance(inp, dict) else (inp.get("subtitle_source") or "")
+    lines = ["## 📋 采集工程信息（溯源 · 非内容热度）", ""]
+    lines.append("> ⚠️ 以下为采集过程收据，不代表内容质量；溯源用，不进知识库字段。")
+    lines.append("")
+    if not meta and not src:
+        lines.append("_无工程信息_")
+        return "\n".join(lines)
+    dm = [
+        ("弹幕(去重后)", meta.get("danmaku_after_dedup_filter")),
+        ("弹幕(去重掉)", meta.get("danmaku_duplicates_removed")),
+        ("弹幕(滤垃圾)", meta.get("danmaku_junk_removed")),
+    ]
+    dm_items = [(l, v) for l, v in dm if v is not None]
+    if dm_items:
+        lines.append("**弹幕清洗统计：**")
+        for label, val in dm_items:
+            lines.append(f"- {label}：{_fmt_int(val)}")
+    cm = [
+        ("评论排序", meta.get("comments_order")),
+        ("评论纳入", meta.get("comments_included")),
+        ("置顶评论", meta.get("pinned_comments_included")),
+    ]
+    cm_items = [(l, v) for l, v in cm if v is not None]
+    if cm_items:
+        lines.append("")
+        lines.append("**评论统计：**")
+        for label, val in cm_items:
+            lines.append(f"- {label}：{_fmt_int(val) if isinstance(val, (int, float)) else val}")
+    extras = []
+    if meta.get("fetched_at"):
+        extras.append(f"- 抓取时间：{meta['fetched_at']}")
+    if src:
+        extras.append(f"- 字幕引擎：{src}")
+    if extras:
+        lines.append("")
+        lines.append("**抓取信息：**")
+        lines.extend(extras)
+    return "\n".join(lines)
+
+
 def render_report(out, inp=None) -> str:
     """渲染人读 Markdown 鉴定报告（ADR-004 单报告，主交付物）。
 
@@ -1549,8 +1642,15 @@ def render_report(out, inp=None) -> str:
             _render_verdict_card(o),
             _render_content_summary(o),
             _render_content_extract(o),
-            _render_merits(o),
-            _render_structure(o),
+        ]
+        # 内容线已把优点/结构按题材融入「内容萃取」章节；旧「优点分析 / 结构化提炼」
+        # 在内容线里 merits/sop/outline 恒为空，渲染会显示误导性的"（该维度未能生成）"。
+        # 故仅在确有内容时补渲染（教程/叙事类会真实填 sop/outline），避免空占位误导。
+        if o.get("merits"):
+            sections.append(_render_merits(o))
+        if _has_structure_content(o):
+            sections.append(_render_structure(o))
+        sections += [
             _render_truth_track(o),
             _render_form_track(o),
             _render_trust_formula(o),
@@ -1561,6 +1661,7 @@ def render_report(out, inp=None) -> str:
             _render_comments(o, i),
             _render_engagement(o, i),
             _render_numeric(o),
+            _render_ingest_meta(o, i),
         ]
     else:
         # 旧通用路径（非字幕输入）
@@ -1577,5 +1678,6 @@ def render_report(out, inp=None) -> str:
             _render_comments(o, i),
             _render_engagement(o, i),
             _render_numeric(o),
+            _render_ingest_meta(o, i),
         ]
     return "\n".join(head + sections).rstrip() + "\n"

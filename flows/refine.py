@@ -165,7 +165,8 @@ def refine(
         grounding = ct["grounding"]
         # sop/outline 字段映射（旧报告路径兼容；内容线报告优先读 content_extract）
         if content_type == "tutorial" and isinstance(content_extract, dict):
-            sop = {k: v for k, v in content_extract.items() if k not in ("kind", "_meta")}
+            sop = {k: v for k, v in content_extract.items()
+                   if k not in ("kind", "_meta", "migration_cost", "differentiation")}
             structure_type = "sop"
             outline = {}
         elif content_type == "narrative" and isinstance(content_extract, dict):

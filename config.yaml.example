@@ -1,0 +1,11 @@
+# Albedo 统一设置模板 (config.yaml.example)
+#
+# 用法：复制本文件为项目根的 config.yaml，填入你自己的值即可。
+#   copy config.yaml.example config.yaml
+#
+# config.yaml 是程序启动时读取的正式设置文件，无论用哪种方式启动都能读到（直接读文件，不依赖命令行环境）。
+# 本文件含密钥，已被 .gitignore 忽略，不会上传到代码仓库。
+llm:
+  base_url: https://api.deepseek.com/v1   # OpenAI 兼容接口地址
+  model: deepseek-chat                    # 模型名
+  api_key: sk-your-key-here               # 你的 LLM API 密钥（必填）

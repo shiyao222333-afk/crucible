@@ -31,6 +31,7 @@ def _load_env_file():
     except Exception:
         pass
     # 手动兜底：path = 项目根/.env（core/llm.py 的上两级）
+    # 当没有安装 python-dotenv 时，直接解析 .env 文件，保证 core 仍能读到 LLM 配置。
     env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
     if not os.path.isfile(env_path):
         return
@@ -76,9 +77,62 @@ class TruncatedResponseError(RuntimeError):
     """
 
 
-LLM_BASE_URL = os.environ.get("KB_LLM_BASE_URL", "https://api.deepseek.com/v1")
-LLM_API_KEY = os.environ.get("KB_LLM_API_KEY", "")
-LLM_MODEL = os.environ.get("KB_LLM_MODEL", "deepseek-chat")
+# ── 统一设置解析：环境变量 KB_LLM_* > 项目根 config.yaml > .env > 内置默认 ──
+def _read_dotenv_value(key: str):
+    """从项目根 .env 文件直接读取某项（最低优先级兜底，不依赖注入到 os.environ）。"""
+    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    try:
+        with open(env_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if k == key:
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                        v = v[1:-1]
+                    return v
+    except Exception:
+        pass
+    return None
+
+
+def _load_config_yaml() -> dict:
+    """读取项目根 config.yaml 的 llm 段（结构化设置，比散装 .env 更正规）。"""
+    cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.yaml")
+    try:
+        import yaml
+        if os.path.isfile(cfg_path):
+            with open(cfg_path, "r", encoding="utf-8") as fh:
+                data = yaml.safe_load(fh) or {}
+            return data.get("llm", {}) if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+_LLM_YAML = _load_config_yaml()
+
+
+def _resolve_llm():
+    """LLM 配置优先级：显式环境变量 > config.yaml > .env > 内置默认。"""
+    base = (os.environ.get("KB_LLM_BASE_URL")
+            or _LLM_YAML.get("base_url")
+            or _read_dotenv_value("KB_LLM_BASE_URL")
+            or "https://api.deepseek.com/v1")
+    key = (os.environ.get("KB_LLM_API_KEY")
+           or _LLM_YAML.get("api_key")
+           or _read_dotenv_value("KB_LLM_API_KEY")
+           or "")
+    model = (os.environ.get("KB_LLM_MODEL")
+             or _LLM_YAML.get("model")
+             or _read_dotenv_value("KB_LLM_MODEL")
+             or "deepseek-chat")
+    return base, key, model
+
+
+LLM_BASE_URL, LLM_API_KEY, LLM_MODEL = _resolve_llm()
 
 
 def call_llm(
@@ -98,7 +152,7 @@ def call_llm(
     model = model or LLM_MODEL
     if not api_key:
         raise RuntimeError(
-            "未配置 LLM API。请设置环境变量 KB_LLM_API_KEY（或项目根 .env 文件）。"
+            "未配置 LLM API。请设置环境变量 KB_LLM_API_KEY、项目根 config.yaml 的 llm.api_key，或 .env 文件。"
         )
     body = {
         "model": model,

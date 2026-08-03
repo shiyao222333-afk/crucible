@@ -1,8 +1,11 @@
 .env
+# 含 LLM 密钥的正式设置，不入库（模板见 config.yaml.example）
+config.yaml
 __pycache__/
 *.pyc
 .watcher.pid
-venv/                # 隔离环境为生成物，一键部署由 setup.bat 重建，不入库
+# 隔离环境为生成物，一键部署由 setup.bat 重建，不入库
+venv/
 data/out/*.json
 data/out/*.md
 data/out/*.log

@@ -80,6 +80,31 @@ def _parse_engagement(fields: dict) -> dict:
     return out
 
 
+def _parse_ingest_meta(fields: dict) -> dict:
+    """采集工程信息（用户拍板 2026-08-03）：弹幕清洗统计3项 + 评论统计3项 + 抓取时间，
+    进 signals["ingest_meta"]。仅保留非空字段，缺失即不写（旧 transit 向后兼容）。
+    这些是「采集过程收据」非内容热度，只渲染进炼真正文末尾，不传熔知 payload。
+    subtitle_source 已由 AlbedoInput.subtitle_source 单独承载，此处不重复。
+    """
+    out = {}
+    for key in (
+        "danmaku_after_dedup_filter", "danmaku_duplicates_removed",
+        "danmaku_junk_removed", "comments_included",
+        "pinned_comments_included",
+    ):
+        v = _num(fields.get(key))
+        if v is not None:
+            out[key] = v
+    # comments_order 是字符串（如 "like"），_num 解析不了，直接透传原值
+    c_order = fields.get("comments_order")
+    if c_order:
+        out["comments_order"] = _unquote(c_order)
+    fetched = fields.get("fetched_at")
+    if fetched:
+        out["fetched_at"] = _unquote(fetched)
+    return out
+
+
 def _parse_keywords(raw: str) -> list:
     """transit① frontmatter 的 keywords 是 JSON 列表字符串（如 '["a", "b"]'），
     解析为 str 列表；解析失败返回空列表（refine 输出侧对空有熔知 LLM 兜底）。
@@ -152,6 +177,7 @@ def parse_transit_md(path: str | Path) -> AlbedoInput:
             signals={
                 "platform": fields.get("platform", "bilibili"),
                 "engagement": _parse_engagement(fields),
+                "ingest_meta": _parse_ingest_meta(fields),
             },
             published=fields.get("pubdate", "") or "",
             subtitle_source=fields.get("subtitle_source", "") or "",
@@ -248,6 +274,7 @@ def parse_transit_md(path: str | Path) -> AlbedoInput:
         signals={
             "platform": fields.get("platform", "bilibili"),
             "engagement": _parse_engagement(fields),
+            "ingest_meta": _parse_ingest_meta(fields),
         },
         published=fields.get("pubdate", "") or "",
         subtitle_lines=subtitle_lines,

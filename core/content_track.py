@@ -228,7 +228,9 @@ ts 必须是真实字幕时间戳（mm:ss）。若视频并非教学型（只是
   "preconditions": [{"text":"<准备/前置条件>","ts":"mm:ss"}, ...],
   "steps": [{"text":"<步骤>","ts":"mm:ss"}, ...],
   "warnings": [{"text":"<避坑/注意点>","ts":"mm:ss"}, ...],
-  "completion_checklist": [{"text":"<怎么确认做对了>","ts":"mm:ss"}, ...]
+  "completion_checklist": [{"text":"<怎么确认做对了>","ts":"mm:ss"}, ...],
+  "migration_cost": "<照这套方法做,要付出什么代价(时间/前置工具/得改掉旧习惯)",
+  "differentiation": "<跟网上其它同类教程比,这套独特在哪"
 }"""
     try:
         data = call_llm_json(
@@ -237,7 +239,8 @@ ts 必须是真实字幕时间戳（mm:ss）。若视频并非教学型（只是
         sop = {"kind": "sop", **data}
     except Exception:
         sop = {"kind": "sop", "purpose": "", "preconditions": [], "steps": [],
-               "warnings": [], "completion_checklist": []}
+               "warnings": [], "completion_checklist": [],
+               "migration_cost": "", "differentiation": ""}
     # AC5 锚定闸门：剔除编造步骤（无字幕则不核查，全保留，避免误杀）
     if subtitle_lines:
         try:
@@ -255,14 +258,17 @@ def _extract_decision(context: str, llm_kwargs: dict) -> dict:
   "pros": [{"text":"<优点>","ts":"mm:ss"}, ...],
   "cons": [{"text":"<缺点>","ts":"mm:ss"}, ...],
   "conclusion": "<作者结论>",
-  "best_for": "<适合什么人/场景>"
+  "best_for": "<适合什么人/场景>",
+  "migration_cost": "<真要换用这工具,要付出什么代价(花钱/迁数据/学新操作/得扔掉现有工具)>",
+  "differentiation": "<跟同类工具比,它独特在哪、解决了别人没解决的什么>"
 }"""
     try:
         return {"kind": "decision", **call_llm_json(
             [{"role": "system", "content": sys_p}, {"role": "user", "content": context}],
             max_tokens=2500, **(llm_kwargs or {}))}
     except Exception:
-        return {"kind": "decision", "pros": [], "cons": [], "conclusion": "", "best_for": ""}
+        return {"kind": "decision", "pros": [], "cons": [], "conclusion": "",
+                "best_for": "", "migration_cost": "", "differentiation": ""}
 
 
 def _extract_claim(context: str, llm_kwargs: dict, subtitle_lines: list = None) -> dict:
@@ -305,14 +311,16 @@ def _extract_concept(context: str, llm_kwargs: dict) -> dict:
 {
   "concept": "<概念名>",
   "definition": "<定义/是什么>",
-  "example": [{"text":"<例子/类比>","ts":"mm:ss"}, ...]
+  "example": [{"text":"<例子/类比>","ts":"mm:ss"}, ...],
+  "differentiation": "<跟相近概念比,它独特在哪、容易跟什么混淆>"
 }"""
     try:
         return {"kind": "concept", **call_llm_json(
             [{"role": "system", "content": sys_p}, {"role": "user", "content": context}],
             max_tokens=2000, **(llm_kwargs or {}))}
     except Exception:
-        return {"kind": "concept", "concept": "", "definition": "", "example": []}
+        return {"kind": "concept", "concept": "", "definition": "", "example": [],
+                "differentiation": ""}
 
 
 def _extract_outline(context: str, llm_kwargs: dict, subtitle_lines: list = None) -> dict:

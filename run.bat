@@ -30,6 +30,13 @@ if exist "%PROJECT_DIR%\venv\Scripts\python.exe" (
     )
 )
 
+REM --- Windowless interpreter (pythonw.exe): watcher must not pop a console window ---
+if exist "%PROJECT_DIR%\venv\Scripts\pythonw.exe" (
+    set "PYW=%PROJECT_DIR%\venv\Scripts\pythonw.exe"
+) else (
+    set "PYW=%PY%"
+)
+
 REM --- Dependency check (core deps; streamlit UI removed) ---
 %PY% -c "import numpy, yaml, dotenv" >nul 2>&1
 if errorlevel 1 (
@@ -48,7 +55,7 @@ if exist "%PROJECT_DIR%\.watcher.pid" (
 
 REM --- Launch watcher (resident headless process) ---
 echo [START] Albedo transit watcher (resident, headless)...
-start "" "%PY%" -m watcher.run
+start "" "%PYW%" -m watcher.run
 if errorlevel 1 (
     echo [ERROR] Failed to launch watcher.
     exit /b 1
