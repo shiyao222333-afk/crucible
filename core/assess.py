@@ -270,8 +270,14 @@ def check_numeric_consistency(text: str) -> NumericCheck:
                 val = m.group(1) + "%"
             elif dim == "accuracy":
                 val = m.group(2) + "%"
+            elif dim == "follower":
+                # follower 分组语义特殊：g1=数字、g2=单位(可选)、g3=词（"3330万播放"/"3330播放"）
+                # else 分支写死 g2=数字 会在此取到 None → None+str 崩溃（2026-08-04 实测复现）
+                num = m.group(1)
+                unit = m.group(2) or ""
+                val = num + unit
             else:
-                # income / follower / cost：数字 + 可选单位
+                # income / cost：词 + 数字 + 可选单位
                 num = m.group(2)
                 unit = m.group(3) or ""
                 val = num + unit
